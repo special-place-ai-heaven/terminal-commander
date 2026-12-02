@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["terminal-commander", "mcp"]
 categories = ["development-tools"]
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.98"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -21,10 +21,10 @@ name = "terminal-commander-mcp"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.6.7", features = ["derive"] }
-schemars = "1.0"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+clap = { version = "4.6.10", features = ["derive"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 terminal-commander-core.workspace = true
 terminal-commander-codemode.workspace = true
 terminal-commander-sifters    = { version = "0.5.2", path = "../sifters" } # x-release-please-version
@@ -42,7 +42,7 @@ rmcp = { workspace = true }
 workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27.0"
 # Subscriptions e2e (mcp_subscriptions_e2e) mints opaque sub_ids to assert the
 # unknown-subscription error path; uuid is dev-only here.
 uuid = { workspace = true }

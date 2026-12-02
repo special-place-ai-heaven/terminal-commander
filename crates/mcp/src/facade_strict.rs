@@ -108,25 +108,22 @@ fn build_facade_schema<T: JsonSchema>() -> FacadeSchema {
             .and_then(|r| r.rsplit('/').next())
             .and_then(|name| defs.get(name))
             .and_then(Value::as_object)
-            .map(|def| {
+            .map_or_default(|def| {
                 let properties = def
                     .get("properties")
                     .and_then(Value::as_object)
-                    .map(|p| p.keys().cloned().collect::<BTreeSet<String>>())
-                    .unwrap_or_default();
+                    .map_or_default(|p| p.keys().cloned().collect::<BTreeSet<String>>());
                 let required = def
                     .get("required")
                     .and_then(Value::as_array)
-                    .map(|r| {
+                    .map_or_default(|r| {
                         r.iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect::<BTreeSet<String>>()
-                    })
-                    .unwrap_or_default();
+                    });
                 (properties, required)
-            })
-            .unwrap_or_default();
+            });
         actions.insert(
             action.to_owned(),
             ActionSchema {

@@ -33,7 +33,7 @@ on:
       rust_toolchain:
         required: false
         type: string
-        default: "1.100.0"
+        default: "1.100.1"
     outputs:
       artifact_name:
         value: ${{ jobs.build.outputs.artifact_name }}
@@ -169,6 +169,7 @@ jobs:
             cp "$src" "$dst"
             chmod +x "$dst" || true
           done
+          cp THIRD_PARTY_NOTICES.txt "$bin_dir/THIRD_PARTY_NOTICES.txt"
           # Strip the .placeholder + .gitkeep markers committed for empty-dir guarantee.
           rm -f "$bin_dir"/*.placeholder "$bin_dir"/.gitkeep
           ls -la "$bin_dir"

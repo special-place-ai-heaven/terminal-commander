@@ -28,6 +28,10 @@ allow = [
     "BlueOak-1.0.0",
 ]
 confidence-threshold = 0.93
+exceptions = [
+    { crate = "monty@1.7.0", allow = ["Python-2.0.1"] },
+    { crate = "xxhash-rust@0.8.21", allow = ["BSL-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -42,10 +46,6 @@ deny = []
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "warn"
-ignore = [
-  { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill is unmaintained (unused on x86_64/aarch64 host targets); pulled transitively by postcard 1.1 default heapless-cas feature from monty 1.6. Remove once monty sets default-features = false on postcard or postcard drops heapless 0.7." },
-  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained upstream (no upgrade available); pulled transitively by rmcp 3.9, schemars 1.2, and monty 1.6. Terminal Commander's own crates use time 0.3 directly." },
-]
 
 [sources]
 unknown-registry = "deny"

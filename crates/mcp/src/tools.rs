@@ -9183,12 +9183,11 @@ mod tests {
             .as_value()
             .pointer("/required")
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[test]
@@ -10170,12 +10169,11 @@ mod tests {
             .as_value()
             .pointer(pointer)
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[test]

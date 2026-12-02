@@ -144,15 +144,12 @@ impl Drop for Adapter {
 }
 
 fn tool_names(resp: &Value) -> Vec<String> {
-    resp["result"]["tools"]
-        .as_array()
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|t| t["name"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+    resp["result"]["tools"].as_array().map_or_default(|tools| {
+        tools
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 #[test]

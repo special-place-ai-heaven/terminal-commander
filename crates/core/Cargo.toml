@@ -14,18 +14,18 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-time = { version = "0.3", features = ["serde", "serde-well-known", "formatting", "parsing", "macros"] }
-uuid = { version = "1", features = ["v7", "serde"] }
-indexmap = { version = "2", features = ["serde"] }
-thiserror = "2"
-parking_lot = "0.12.5"
-regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+time = { version = "0.3.55", features = ["serde", "serde-well-known", "formatting", "parsing", "macros"] }
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
+thiserror = "2.0.21"
+parking_lot = "0.13.0"
+regex = "1.13.2"
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 
 [dev-dependencies]
-serde_json = "1"
+serde_json = "1.0.154"
 # test-util enables tokio::time::pause/start_paused for deterministic, virtual-
 # time bucket_wait tests (M3 — no wall-clock dependency, no CI-load flake).
 tokio = { workspace = true, features = ["test-util", "macros", "rt"] }

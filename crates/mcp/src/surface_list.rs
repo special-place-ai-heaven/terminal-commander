@@ -1190,14 +1190,13 @@ mod tests {
                 })
                 .and_then(|branch| branch.get("required"))
                 .and_then(Value::as_array)
-                .map(|items| {
+                .map_or_default(|items| {
                     items
                         .iter()
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect()
                 })
-                .unwrap_or_default()
         };
         assert!(required("run").iter().any(|field| field == "argv"));
         assert!(

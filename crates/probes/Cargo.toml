@@ -20,7 +20,7 @@ publish.workspace = true
 # loop, because inotify is silently non-functional across the 9P boundary
 # (microsoft/WSL#4739). License: CC0-1.0 / Artistic-2.0.
 notify = { workspace = true }
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 terminal-commander-core.workspace = true
 terminal-commander-sifters = { version = "0.5.2", path = "../sifters" } # x-release-please-version
 thiserror = "2.0.21"
@@ -34,9 +34,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # TC44: POSIX PTY spawn. Linux/WSL only; the crate's tokio-async API
 # is used. License: MIT. Pinned to 0.5.3 per the TC44 prep amendment.
 [target.'cfg(unix)'.dependencies]
-pty-process = { version = "=0.5.3", features = ["async"] }
+pty-process = { version = "=0.5.4", features = ["async"] }
 # Resource governor: RLIMIT_DATA + setpriority in pre_exec (governor.rs).
-libc = "0.2"
+libc = "0.2.191"
 
 # H2: file-rotation identity on Windows. The std `MetadataExt`
 # volume-serial / file-index accessors are unstable (`windows_by_handle`,
@@ -66,8 +66,8 @@ libc = "0.2"
 # CANCEL = kill child + drop master (ClosePseudoConsole) to force EOF.
 # License: MIT.
 [target.'cfg(windows)'.dependencies]
-portable-pty = "0.9"
-windows-sys = { version = "0.61", features = [
+portable-pty = "0.9.0"
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_Security",
@@ -78,7 +78,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_Threading",

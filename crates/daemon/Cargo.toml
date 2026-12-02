@@ -26,8 +26,8 @@ path = "tests/pipe_peer_identity.rs"
 required-features = ["test-util"]
 
 [dependencies]
-parking_lot = "0.12.5"
-time = "0.3"
+parking_lot = "0.13.0"
+time = "0.3.55"
 tokio = { workspace = true, features = ["sync", "time", "rt-multi-thread", "signal", "macros", "net", "io-util"] }
 terminal-commander-core.workspace = true
 terminal-commander-sifters.workspace = true
@@ -37,21 +37,21 @@ terminal-commander-ipc.workspace = true
 terminal-commander-supervisor = { path = "../supervisor", version = "0.5.2" } # x-release-please-version
 uuid = { workspace = true }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-clap = { version = "4.6.7", features = ["derive"] }
-toml = "1.1"
+serde_json = "1.0.154"
+clap = { version = "4.6.10", features = ["derive"] }
+toml = "1.2.3"
 thiserror = "2.0.21"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
-tracing-appender = "0.2"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
+tracing-appender = "0.2.5"
 # Already a production dependency of sibling workspace crates (core, sifters,
 # store) and present in Cargo.lock; declared here so the policy engine can
 # compile profile path-globs to anchored regexes once at construction. Adds
 # no new crate to the build graph.
-regex = "1.13.1"
+regex = "1.13.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
@@ -67,11 +67,11 @@ windows = { version = "0.62", features = [
 # (proc_pidpath) and parent pid (proc_pidinfo) from libproc. Already in
 # Cargo.lock via sibling crates.
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
+libc = "0.2.191"
 
 # geteuid() for the same-user check on every accepted socket connection.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "0.2.191"
 
 [features]
 test-util = []
@@ -101,8 +101,8 @@ chunks_exact_to_as_chunks = "allow"
 assert_is_empty = "allow"      # mirrors the workspace table; see root Cargo.toml
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27.0"
 # Fault injection only (a trigger that fails one recipe activation); the
 # store already locks this version.
-rusqlite = { version = "0.42.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 terminal-commander-codemode = { path = "../codemode" }

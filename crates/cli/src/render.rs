@@ -208,8 +208,7 @@ fn probe_table(probes: &[terminal_commander_ipc::ProbeListEntry]) -> String {
         let argv_head = p
             .argv_head
             .as_deref()
-            .map(|h| truncate_chars(&h.join(" "), ARGV_HEAD_CELL_WIDTH))
-            .unwrap_or_default();
+            .map_or_default(|h| truncate_chars(&h.join(" "), ARGV_HEAD_CELL_WIDTH));
         let _ = writeln!(
             out,
             "{:<10} {:<36} {:<36} {:>8} {:>8} {:<12} {:<48}",
