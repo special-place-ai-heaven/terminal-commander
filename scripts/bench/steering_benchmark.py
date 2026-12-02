@@ -37,6 +37,11 @@ FIXTURES = (
     ("supervised-output", "STEERING_SIGNAL", "tc", 200, 97),
 )
 NOOP = "{'control': 'tc-steering-control'}"
+MCP_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "steering-benchmark", "version": "1"},
+}
 
 
 def load_cases(platform):
@@ -92,15 +97,14 @@ class Mcp:
             self.responses.put(line)
         self.responses.put(None)
 
-    def request(self, method, params, notify=False):
-        message = {"jsonrpc": "2.0", "method": method, "params": params}
-        if not notify:
-            self.request_id += 1
-            message["id"] = self.request_id
+    def request(self, method, params):
+        self.request_id += 1
+        message = {
+            "jsonrpc": "2.0", "id": self.request_id, "method": method,
+            "params": {**params, "_meta": MCP_META},
+        }
         self.process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
         self.process.stdin.flush()
-        if notify:
-            return None, 0
         deadline = time.monotonic() + 20
         while True:
             try:
@@ -279,12 +283,11 @@ def measure(args):
         ) as process:
             try:
                 mcp = Mcp(process)
-                initialized, _ = mcp.request("initialize", {
-                    "protocolVersion": "2024-11-05", "capabilities": {},
-                    "clientInfo": {"name": "steering-benchmark", "version": "1"},
-                })
-                mcp.request("notifications/initialized", {}, notify=True)
-                initialize_ms = (time.perf_counter() - start) * 1000
+                discovered, _ = mcp.request("server/discover", {})
+                discovery_ms = (time.perf_counter() - start) * 1000
+                if MCP_META["io.modelcontextprotocol/protocolVersion"] not in discovered.get("supportedVersions", []):
+                    raise ValueError("the adapter does not support the benchmark MCP protocol")
+                adapter_version = discovered["_meta"]["io.modelcontextprotocol/serverInfo"]["version"]
                 start = time.perf_counter()
                 health, _ = mcp.tool("status", {})
                 status_ms = (time.perf_counter() - start) * 1000
@@ -343,10 +346,10 @@ def measure(args):
         "environment_overrides": sorted(environment),
         "base_environment": "native inherits the runner environment; TC inherits the daemon environment",
         "sample_clock": "elapsed native subprocess or warm MCP tools/call, including MCP reply decoding",
-        "adapter_version": initialized["serverInfo"]["version"],
+        "adapter_version": adapter_version,
         "daemon_version": health.get("daemon_version"),
         "policy_profile": health.get("policy_profile"),
-        "adapter_initialize_ms": round(initialize_ms, 2),
+        "adapter_initialize_ms": round(discovery_ms, 2),
         "daemon_status_ms": round(status_ms, 2),
         "warmups_per_path": args.warmups,
         "mcp_noop": control,
@@ -361,7 +364,7 @@ def measure(args):
         "total_native_launches_including_warmups": native_launches // args.samples * rounds,
         "total_mcp_requests_including_setup_and_warmups": mcp_requests // args.samples * rounds + 2,
         "mcp_setup_requests": 2,
-        "mcp_setup_notifications": 1,
+        "mcp_setup_notifications": 0,
         "sample_followup_mcp_requests": 0,
     }
 
