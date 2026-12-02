@@ -16,12 +16,12 @@ publish.workspace = true
 [dependencies]
 aho-corasick = "1.1.5"
 indexmap = "2.14.2"
-parking_lot = "0.12.5"
-regex = "1.13.1"
+parking_lot = "0.13.0"
+regex = "1.13.2"
 terminal-commander-core.workspace = true
 thiserror = "2.0.21"
 time = "0.3.55"
-uuid = { version = "1", features = ["v5"] }
+uuid = { version = "1.29.3", features = ["v5"] }
 
 [lints]
 workspace = true

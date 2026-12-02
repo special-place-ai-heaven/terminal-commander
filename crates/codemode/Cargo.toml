@@ -20,14 +20,14 @@ path = "src/lib.rs"
 [dependencies]
 terminal-commander-core.workspace = true
 terminal-commander-ipc.workspace = true
-monty = "1.6"
-monty-types = "1.6"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+monty = "1.7.0"
+monty-types = "1.7.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
 serde_ignored = "0.1.14"
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
-tempfile = "3"
+tempfile = "3.27.0"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }

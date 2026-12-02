@@ -372,7 +372,7 @@ mod windows_host {
     /// completion port. Held until [`super::uninstall_host_ceiling`] or
     /// process exit; dropping it fires its `KILL_ON_JOB_CLOSE`.
     pub(super) static HOST: Mutex<Option<(crate::process::JobHandle, u64, bool)>> =
-        parking_lot::const_mutex(None);
+        Mutex::new(None);
 }
 
 /// Kernel memory-limit messages, the Windows limit-hit signal.
@@ -411,7 +411,7 @@ mod limit_messages {
     static NEXT_KEY: AtomicUsize = AtomicUsize::new(1);
     /// Limit messages seen per key. Holding this lock across the drain means
     /// a reader sees every message the kernel posted before its read.
-    static COUNTS: Mutex<BTreeMap<usize, u64>> = parking_lot::const_mutex(BTreeMap::new());
+    static COUNTS: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
 
     fn port() -> Option<HANDLE> {
         // Stored as `isize` so the static is `Sync`.
@@ -944,7 +944,7 @@ mod cgroup {
     const PROBE_PREFIX: &str = "tc-probe-";
 
     /// The installed host ceiling: (`tc-jobs-<pid>` dir, limit).
-    pub(super) static HOST: Mutex<Option<(PathBuf, u64)>> = parking_lot::const_mutex(None);
+    pub(super) static HOST: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
 
     /// The installed host dir, if any.
     fn host_dir() -> Option<PathBuf> {

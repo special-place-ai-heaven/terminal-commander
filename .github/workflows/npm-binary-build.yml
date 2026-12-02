@@ -89,7 +89,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUST_TOOLCHAIN: "1.100.0"
+      RUST_TOOLCHAIN: "1.100.1"
       NODE_VERSION: "20"
       # The self-hosted runner environment sets RUSTC_WRAPPER=sccache but the
       # image has no sccache; an empty value makes cargo run rustc directly.
@@ -129,7 +129,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUST_TOOLCHAIN: "1.100.0"
+      RUST_TOOLCHAIN: "1.100.1"
       NODE_VERSION: "20"
     steps:
       - uses: actions/checkout@v7
@@ -168,7 +168,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUST_TOOLCHAIN: "1.100.0"
+      RUST_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -209,7 +209,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUST_TOOLCHAIN: "1.100.0"
+      RUST_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -286,10 +286,16 @@ jobs:
       - name: npm pack — all 3 platform packages + root
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p tarballs
           for plat in linux-x64 linux-arm64 windows-x64; do
             (cd "packages/terminal-commander-${plat}" && npm pack --pack-destination "$GITHUB_WORKSPACE/tarballs")
+            archives=("$GITHUB_WORKSPACE"/tarballs/terminal-commander-"${plat}"-*.tgz)
+            if [ "${#archives[@]}" -ne 1 ]; then
+              echo "::error::expected one npm archive for ${plat}, found ${#archives[@]}"
+              exit 1
+            fi
+            tar -xOf "${archives[0]}" package/bin/THIRD_PARTY_NOTICES.txt | cmp - THIRD_PARTY_NOTICES.txt
           done
           (cd packages/terminal-commander && npm pack --pack-destination "$GITHUB_WORKSPACE/tarballs")
           ls -la tarballs/
