@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.2](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.1...v0.5.2) (2026-12-02)
+
+
+### Features
+
+* **agents:** publish native steering across TC surfaces ([5a30aab](https://github.com/special-place-ai-heaven/terminal-commander/commit/5a30aab70be0946c1996ef48c748e386c1a8053d))
+* **agents:** ship native steering and Code Mode onboarding ([7abd769](https://github.com/special-place-ai-heaven/terminal-commander/commit/7abd769f7a4b65b4df539cb6a59cb2c14d6361b4))
+* **agents:** steer native tools and Terminal Commander ([fa95bc8](https://github.com/special-place-ai-heaven/terminal-commander/commit/fa95bc8a6c665367e5d1f4779559b8d2bcc741d5))
+* **cli:** offer Code Mode by default during interactive setup ([463c5fb](https://github.com/special-place-ai-heaven/terminal-commander/commit/463c5fb0c239a5424ce403602086e34c152e9a1b))
+
 ## [0.5.1](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.0...v0.5.1) (2026-11-24)
 
 
