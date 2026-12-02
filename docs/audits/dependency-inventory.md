@@ -1,6 +1,6 @@
 # Terminal Commander dependency inventory
 
-Snapshot as of 2026-12-02 for the dependency-refresh checkout based on `45774b07`. The [Cargo lockfile](../../Cargo.lock) has 331 third-party package versions. The workspace declares 29 of those directly and resolves 302 through other crates. Each separately locked version gets its own row.
+Snapshot for Terminal Commander 0.5.3. The [Cargo lockfile](../../Cargo.lock) has 331 third-party package versions. The workspace declares 29 of those directly and resolves 302 through other crates. Each separately locked version gets its own row.
 
 ## Criticality
 
@@ -82,7 +82,7 @@ The inventory uses locked all-features `cargo metadata` for declarations and `ca
 | --- | --- | --- | --- |
 | P1 | Native runtime | Platform process APIs, IPC, and requested shell | Provides subprocess supervision and shell behavior. Windows uses Win32 APIs and named pipes. Unix targets use POSIX APIs and Unix sockets. |
 | P2 | npm distribution | Node.js >=18 and npm >=8 | Runs the npm launcher and selects the platform payload. |
-| P2 | npm distribution | `@terminal-commander/windows-x64`, `@terminal-commander/linux-x64`, `@terminal-commander/linux-arm64`, each at 0.5.2 | Supplies the three native binaries for the matching platform via optional dependencies. |
+| P2 | npm distribution | `@terminal-commander/windows-x64`, `@terminal-commander/linux-x64`, `@terminal-commander/linux-arm64`, each at 0.5.3 | Supplies the three native binaries for the matching platform via optional dependencies. |
 | P4 | Native build | Rust and Cargo 1.100.1, platform compiler and linker | Compiles native binaries and bundled C dependencies, including SQLite. |
 | P4 | Cross-build | Zig and cargo-zigbuild | Links Linux release binaries with the configured target and libc baseline. |
 | P4 | Verification | rustfmt, Clippy, cargo-nextest, cargo-deny | Checks format, lints, tests, and dependency policy. |
@@ -90,8 +90,11 @@ The inventory uses locked all-features `cargo metadata` for declarations and `ca
 | P4 | GitHub Actions | `actions/checkout@v7`, `dtolnay/rust-toolchain@master`, `actions/setup-node@v7`, `actions/setup-node@v4`, `mlugg/setup-zig@v2` | Checks out source and provisions compilers and scripting runtimes. |
 | P4 | GitHub Actions | `taiki-e/install-action@nextest`, `taiki-e/install-action@cargo-deny`, `taiki-e/install-action@cargo-zigbuild`, `Swatinem/rust-cache@v2` | Installs verification and cross-build tools and caches Rust build outputs. |
 | P4 | GitHub Actions | `actions/upload-artifact@v7`, `actions/download-artifact@v8` | Transfers packed platform builds between CI jobs. |
+| P4 | GitHub Actions | `googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071` | Opens version-bump PRs, generates release notes, and creates release tags. |
 
-The [npm wrapper manifest](../../packages/terminal-commander/package.json) declares no third-party JS dependencies. Build and verification references are in the [toolchain pin](../../rust-toolchain.toml), [testing guide](../../TESTING.md), and [platform build workflow](../../.github/workflows/_build-platform-binary.yml). This tooling summary covers the repository tools visible during inspection. The protected release workflow was outside the inspection.
+The [npm wrapper manifest](../../packages/terminal-commander/package.json) declares no third-party JS dependencies. TC builds and publishes with Rust 1.100.1. Each crate's `rust-version` gives its minimum supported compiler. See the [toolchain pin](../../rust-toolchain.toml), [testing guide](../../TESTING.md), [platform build workflow](../../.github/workflows/_build-platform-binary.yml), and [release workflow](../../.github/workflows/release-please.yml).
+
+The [dependency policy](../../deny.toml) records the exact-version license exceptions for Monty and xxhash-rust. All three native npm packages include the [third-party notices](../../THIRD_PARTY_NOTICES.txt).
 
 ## Transitive Rust dependencies
 
