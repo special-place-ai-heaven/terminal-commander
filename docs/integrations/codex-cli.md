@@ -116,24 +116,14 @@ the opt-in logon-task option.
 2. Start a new Codex CLI session.
 3. Ask Codex to list available MCP tools.
 
-Expected Terminal Commander tools include `system_discover`, `health`,
-`policy_status`, `command_start_combed`, `bucket_wait`,
-`bucket_events_since`, `command_status`, `file_read_window`, `file_search`,
-`file_watch_start`, `file_watch_stop`, `file_watch_list`, `pty_command_start`,
-`pty_command_write_stdin`, `pty_command_stop`, `pty_command_list`,
-`registry_*`, `runtime_state`, `probe_list`, and `probe_status`.
+The default Code Mode tools are `code_search`, `code_execute`, and `status`.
+Call `status` and check for `ok: true` and `surface: "code"`.
 
 ## Minimal Flow
 
-Ask the assistant to:
-
-1. Call `system_discover`.
-2. Call `command_start_combed` with argv `["echo", "hello"]`.
-3. Call `bucket_wait` with the returned `bucket_id` and `cursor: 0`.
-4. Call `command_status` with the returned `job_id`.
-
-Every response is bounded JSON. Raw stdout/stderr should not be pasted into the
-conversation.
+Ask Codex to run the [Code Mode example](../../README.md#mcp-tool-surface)
+through `code_execute`. Use `system_discover()` through `code_execute` to
+inspect the current execution routes.
 
 `allow_shell` is on in the default `full_access` profile (TC inherits the
 harness's trust); a hardened config sets `[policy.caps] allow_shell = false`. If

@@ -164,33 +164,21 @@ installed inside WSL and the Windows host should bridge into that distro.
 List every MCP server prefix and Terminal Commander tool you can call.
 ```
 
-Expected Terminal Commander tools include `system_discover`, `health`,
-`command_start_combed`, `bucket_wait`, `bucket_events_since`,
-`command_status`, `file_read_window`, `file_search`, `file_watch_start`,
-`file_watch_stop`, `file_watch_list`, `pty_command_start`,
-`pty_command_write_stdin`, `pty_command_stop`, `pty_command_list`,
-`registry_*`, `runtime_state`, `probe_list`, and `probe_status`.
+The default Code Mode tools are `code_search`, `code_execute`, and `status`.
+Call `status` and check for `ok: true` and `surface: "code"`.
 
 ## Minimal Agent Flow
 
-Ask Cursor to use Terminal Commander:
-
-```text
-Call system_discover.
-Start argv ["echo","hello"] with command_start_combed.
-Wait on the returned bucket with bucket_wait.
-Read command_status for the returned job.
-```
-
-The response should be bounded JSON. Cursor should not paste raw terminal
-scrollback into the chat.
+Ask Cursor to run the [Code Mode example](../../README.md#mcp-tool-surface)
+through `code_execute`. Use `system_discover()` through `code_execute` to
+inspect the current execution routes.
 
 `allow_shell` is on in the default `full_access` profile (TC inherits the
 harness's trust); a hardened config sets `[policy.caps] allow_shell = false`. If
 `system_discover` shows `shell_exec` `available: false`, or a shell call
-is PolicyDenied, follow `recover_hint` `retry_with_argv` (argv
-`run_and_watch` / `command_start_combed`) first; the deny names the
-profile and the config key that changes it.
+is PolicyDenied, stop that shell invocation. The denial identifies the policy
+and may suggest an independently permitted direct argv operation. Verify its
+authorization and semantics before considering it.
 
 ## Troubleshooting
 

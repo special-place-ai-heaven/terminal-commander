@@ -60,6 +60,22 @@ cargo run --offline -p terminal-commanderd --example embed_in_process
 cargo run --offline -p terminal-commanderd --example embed_isolated
 ```
 
+## Code Mode in a host
+
+Use the `terminal-commander-codemode` crate at the same pin as the engine.
+Expose operation signatures from that crate's catalogue, and run scripts
+with `execute_script_async` and an `AsyncBridgeBackend`. Implement
+`AsyncIpcCaller::call_ipc` by forwarding local requests to
+`EmbeddedEngine::execute`. This uses the same Code Mode operation catalogue,
+argument handling and output envelopes as the MCP adapter, with the same
+engine dispatcher for policy, jobs, buckets and audit.
+
+The host sets script budgets and supplies any owner interaction or remote
+target routing it offers. The [embedded Code Mode bridge in the parity test](../crates/daemon/tests/codemode_parity.rs)
+is a working integration example. The suite compares it with a daemon-backed
+Code Mode caller for command and bucket receipts, policy decisions, registry
+and recipe behavior, credentials, and audit.
+
 ## Policy, room authority and transport
 
 The host selects `DaemonConfig`, including the policy profile, repository root,

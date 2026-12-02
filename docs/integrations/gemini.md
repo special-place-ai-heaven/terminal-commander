@@ -26,9 +26,10 @@ settings, other servers, and existing Terminal Commander policy fields and
 custom environment variables. Re-registering replaces `command` and `args`
 together.
 
-After setup, run `/mcp reload` in Gemini or restart its session. List MCP servers
-and call Terminal Commander's `system_discover` to verify the connection;
-successful configuration writing alone does not prove a live tool call.
+After setup, open a trusted folder and run `/mcp reload` in Gemini or restart
+its session. Find `code_search`, `code_execute`, and `status`, then call TC's
+`status` and check for `ok: true` and `surface: "code"`. Use `code_execute`
+with `system_discover()` to inspect live execution routes.
 
 See [harness configuration](harnesses.md) for discovery, backups, and shared
 repair behavior. Gemini's [official MCP reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md)

@@ -96,14 +96,11 @@ analogous to Codex's `mcp_2026_07_28`.
 1. Confirm `terminal-commander-mcp --help` works from the same user account
    (or that the Windows exe path above exists).
 2. Run `/mcp reload` or start a new OMP session so it reloads MCP config.
-3. Ask OMP to list MCP tools and call `system_discover`.
+3. Use `/mcp list` to confirm the server is connected. Ask OMP to call TC's `status`.
 
-Expected Terminal Commander tools include `system_discover`, `health`,
-`policy_status`, `command_start_combed`, `bucket_wait`,
-`bucket_events_since`, `command_status`, `file_read_window`, `file_search`,
-`file_watch_start`, `file_watch_stop`, `file_watch_list`, `pty_command_start`,
-`pty_command_write_stdin`, `pty_command_stop`, `pty_command_list`,
-`registry_*`, `runtime_state`, `probe_list`, and `probe_status`.
+The default Code Mode tools are `code_search`, `code_execute`, and `status`.
+Check for `ok: true` and `surface: "code"` in the status reply. Run the
+[Code Mode example](../../README.md#mcp-tool-surface) for a supervised command.
 
 ## Troubleshooting
 
