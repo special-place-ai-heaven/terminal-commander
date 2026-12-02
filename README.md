@@ -1,5 +1,12 @@
 <p align="center">
-  <img src="./docs/logo.jpg" alt="Terminal Commander" width="520">
+  <img
+    src="./docs/terminal-commander-dark.png#gh-dark-mode-only"
+    alt="Terminal Commander — Full signal. No noise."
+    width="100%">
+  <img
+    src="./docs/terminal-commander-light.png#gh-light-mode-only"
+    alt="Terminal Commander — Full signal. No noise."
+    width="100%">
 </p>
 
 # Terminal Commander
