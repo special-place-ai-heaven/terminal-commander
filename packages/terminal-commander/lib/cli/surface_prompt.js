@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 The Terminal Commander Authors
-//
-// Tool-surface choice for `terminal-commander update`: an explicit
-// --surface wins; a person at a terminal gets a menu (Enter keeps the current
-// surface); anything else (agents, CI, postinstall) keeps the configured one.
 
 "use strict";
 
@@ -19,22 +15,15 @@ function normalizeSurface(value) {
   return v === "mcp-full" ? "full" : v === "mcp-compact" ? "compact" : v;
 }
 
-/**
- * @param {Object} o
- * @param {string} [o.flag] value of --surface, already validated
- * @param {boolean} o.interactive stdin and stdout are both a TTY
- * @param {string} o.current surface configured now
- * @param {(question: string) => Promise<string>} o.ask reads one answer line
- * @returns {Promise<string|undefined>} chosen surface, or undefined to keep the configured one
- */
 async function chooseSurface(o) {
   if (o.flag) return o.flag;
   if (!o.interactive) return undefined;
-  const lines = SURFACES.map((s, i) => `  [${i + 1}] ${s.label}${s.id === o.current ? "  (current)" : ""}`);
-  const def = SURFACES.findIndex((s) => s.id === o.current) + 1 || 1;
+  const lines = SURFACES.map((s, i) => `  [${i + 1}] ${s.label}`);
   for (;;) {
-    const answer = normalizeSurface(await o.ask(`Tool surface:\n${lines.join("\n")}\nChoose 1-3 [${def}]: `));
-    if (answer === "") return SURFACES[def - 1].id;
+    const input = await o.ask(`Tool surface:\n${lines.join("\n")}\nChoose 1-3 [1]: `);
+    if (input === undefined) return undefined;
+    const answer = normalizeSurface(input);
+    if (answer === "") return SURFACES[0].id;
     const byNumber = SURFACES[Number(answer) - 1];
     const byName = SURFACES.find((s) => s.id === answer);
     if (byNumber || byName) return (byNumber || byName).id;

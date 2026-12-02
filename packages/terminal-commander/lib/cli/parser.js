@@ -151,26 +151,8 @@ function parseArgv(argv) {
       };
     }
     case "setup": {
-      let sub = positional.shift();
-      if (sub == null) {
-        return {
-          ok: true,
-          command: "setup",
-          subcommand: "harness",
-          flags,
-          positional,
-          help,
-        };
-      }
-      if (sub === "harness") {
-        sub = "harness";
-      } else if (sub === "cursor-wsl") {
-        sub = "cursor-wsl";
-      } else if (sub === "daemon-autostart") {
-        sub = "daemon-autostart";
-      } else if (sub === "daemon-logon") {
-        sub = "daemon-logon";
-      } else {
+      const sub = positional.shift() ?? "harness";
+      if (!["harness", "cursor-wsl", "daemon-autostart", "daemon-logon"].includes(sub)) {
         return makeError(`unknown setup subcommand: ${sub}`);
       }
       for (const f of Object.keys(flags)) {
@@ -376,13 +358,12 @@ FLAGS
                                       kimi [unverified]).
   --surface <code|mcp-full|mcp-compact>
                                       MCP tool surface the configured server
-                                      advertises. Writes env.TC_SURFACE into
-                                      each harness stanza (cursor, claude-code,
-                                      claude-desktop). Omit to leave it unset
-                                      (server default: code). 'code' = 3 Code Mode
-                                      tools; 'mcp-compact' = 6 verb facades;
-                                      'mcp-full' = all 60 tools ('full' and
-                                      'compact' are accepted too).
+                                      advertises. Without this flag, interactive
+                                      harness setup offers a picker (Enter selects
+                                      Code Mode). Unattended setup preserves an
+                                      existing choice. New entries default to Code
+                                      Mode (3 tools). MCP compact has 6 facades
+                                      and MCP full has 60 tools.
   --uninstall                         (daemon-logon only) Remove the per-user
                                       logon Scheduled Task.
   --help, -h                          Show this panel.
