@@ -109,11 +109,10 @@ The platform packages supply prebuilt binaries. Source builds use the
 
 ## Documentation
 
-When a harness provides both native tools and Terminal Commander, agents can
-make the choice before dispatch. Run known fast, local work directly and use
-TC for supervision or bounded output. The [tool steering guide](https://github.com/special-place-ai-heaven/terminal-commander/blob/main/docs/integrations/codex-cli.md#choosing-native-tools-or-tc)
-includes an opt-in policy for project instructions and Windows and WSL
-benchmark results.
+When a harness provides both native tools and Terminal Commander, the MCP
+adapter guides agents to run known fast, local work directly and use TC for
+supervision or bounded output. See the [tool steering guide](https://github.com/special-place-ai-heaven/terminal-commander/blob/main/docs/integrations/codex-cli.md#choosing-native-tools-or-tc)
+for the project routing table and Windows and WSL benchmark results.
 
 Full README, architecture diagrams, and integration guides:
 

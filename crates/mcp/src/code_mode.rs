@@ -28,17 +28,20 @@ use crate::tools::TerminalCommanderMcpServer;
 pub const CODE_SEARCH_DESCRIPTION: &str = "Search the 60 Terminal Commander Code Mode Python functions and return exact keyword-only TypedDict signatures (no daemon needed). Omit query to list all 60 one-line signatures; pass a domain or keyword (e.g. 'run_and_watch', 'bucket', 'registry', 'file', 'pty') for full TypedDict stubs.";
 
 /// Description for `code_execute` on `TC_SURFACE=code` and the router.
-pub const CODE_EXECUTE_DESCRIPTION: &str = "Execute a Python 3.14-subset script in a pure-Rust zero-egress sandbox with all 60 Terminal Commander operations pre-bound as keyword-only functions (e.g. run_and_watch(argv=[...]), bucket_events_since(...), event_context(...), command_output_tail(...)). Intermediate outputs stay in Rust RAM; the final expression is returned as JSON.";
+pub const CODE_EXECUTE_DESCRIPTION: &str = concat!(
+    terminal_commander_codemode::tool_steering_instructions!(),
+    " Execute a Python 3.14-subset script in a pure-Rust zero-egress sandbox with all 60 Terminal Commander operations pre-bound as keyword-only functions (e.g. run_and_watch(argv=[...]), bucket_events_since(...), event_context(...), command_output_tail(...)). Intermediate outputs stay in Rust RAM; the final expression is returned as JSON."
+);
 
 /// Description for the 0-arg `status` tool on `TC_SURFACE=code`.
 pub const CODE_STATUS_DESCRIPTION: &str = "Daemon liveness, version, policy caps, and bounded runtime counts (jobs, PTYs, file watches, buckets, active rules). Takes no arguments.";
 
 /// Server-level `initialize` instructions returned when `TC_SURFACE=code` is active.
 /// Kept strictly `<= 850` chars so MCP clients that prepend instructions stay compact.
-pub const CODE_SURFACE_INSTRUCTIONS: &str = "Terminal Commander Code Mode (`TC_SURFACE=code`) exposes all 60 STRUCTURED-SIGNAL operations through 3 tools to save context tokens. \
-1) `code_search(query=...)` inspects exact Python `TypedDict` stubs (omit `query` to list all 60 signatures; no daemon required). \
-2) `code_execute(code=...)` runs a stateless Python 3.14-subset script where all 60 TC tools are pre-bound globals taking KEYWORD arguments ONLY (`fn(k=v)`). End your script with the dict/list you want returned as JSON (`print` goes to `stdout`). Compose multi-step flows in one turn: `run_and_watch(argv=[...])` -> `bucket_events_since` / `bucket_wait` -> `event_context` / `command_output_tail` (quiet commands return a bounded receipt). Use `shell_exec` only for pipelines/redirects. \
-3) `status()` checks daemon health, policy caps, and active runtime counts.";
+pub const CODE_SURFACE_INSTRUCTIONS: &str = concat!(
+    terminal_commander_codemode::tool_steering_instructions!(),
+    " Terminal Commander Code Mode exposes 60 STRUCTURED-SIGNAL operations through 3 tools to save context. `code_search(query=...)` returns Python `TypedDict` signatures offline. `code_execute(code=...)` runs stateless Python with keyword-only calls and returns the final expression as JSON. Compose `run_and_watch(argv=[...])`, `bucket_wait`, and `command_output_tail` in one script. Quiet jobs yield a bounded receipt. Use `shell_exec` only for shell syntax. `status()` reports health, policy, and runtime counts."
+);
 
 /// Input schema for `code_search`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

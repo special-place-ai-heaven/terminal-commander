@@ -70,6 +70,12 @@ with `execute_script_async` and an `AsyncBridgeBackend`. Implement
 argument handling and output envelopes as the MCP adapter, with the same
 engine dispatcher for policy, jobs, buckets and audit.
 
+When a host exposes native tools alongside Terminal Commander, include
+`terminal_commander_codemode::TOOL_STEERING_INSTRUCTIONS` in its model-facing
+tool instructions at registration. This is the same guidance the MCP adapter
+publishes. The host makes the tool choice before execution. TC's profile
+continues to govern calls that reach the engine.
+
 The host sets script budgets and supplies any owner interaction or remote
 target routing it offers. The [embedded Code Mode bridge in the parity test](../crates/daemon/tests/codemode_parity.rs)
 is a working integration example. The suite compares it with a daemon-backed

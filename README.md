@@ -171,7 +171,10 @@ The [agent playbook](docs/mcp/OMNI_PLAYBOOK.md) covers operation selection, long
 
 Choose before dispatch. Use a native tool for a known fast, local operation with bounded work and small output, such as a direct read of one known small file. Use Terminal Commander for builds, tests, installs, servers, watchers, remote work, broad scans, and commands whose scope or output is uncertain. Preserve the interpreter, profile, environment, and working directory the task requires. Hold when authorization or an equivalent execution context is missing.
 
-This repository's [agent instructions](AGENTS.md#native-tools-or-terminal-commander) contain the routing table. Copy the section into another project's agent instructions to opt in there. The agent applies it in its existing tool choice, with zero Terminal Commander calls on the native path.
+All three MCP surfaces publish the same steering guidance. The model applies
+it during its existing tool choice and makes zero TC calls on the native path.
+The [project routing table](AGENTS.md#native-tools-or-terminal-commander) gives
+more detail for agents and for clients that omit MCP metadata.
 
 | Local benchmark | Observed result |
 | --- | --- |
@@ -220,8 +223,10 @@ typed API directly for jobs, files, rules, recipes, and audit, or attach the
 shared `terminal-commander-codemode` runner by implementing `AsyncIpcCaller`
 against `EmbeddedEngine::execute`. The same Code Mode catalogue and engine
 dispatcher provide local execution, policy, and receipts without an MCP
-connection. The host supplies its own authorization, owner interaction, and
-remote transport. Pin all TC crates to the same tested revision. [Embedding guide](docs/EMBEDDING.md#code-mode-in-a-host) · [Parity matrix](docs/embedding/PARITY.md)
+connection. Hosts that also offer native tools can include the shared
+`TOOL_STEERING_INSTRUCTIONS` in their tool registration. The host supplies its
+own authorization, owner interaction, and remote transport. Pin all TC crates
+to the same tested revision. [Embedding guide](docs/EMBEDDING.md#code-mode-in-a-host) · [Parity matrix](docs/embedding/PARITY.md)
 
 ## Platform support
 

@@ -29,6 +29,15 @@ pub use catalog::{
 };
 pub use runner::{TcCodeRunner, execute_script, execute_script_async};
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! tool_steering_instructions {
+    () => {
+        "Before dispatch, use an equivalent native tool for known fast, local work with bounded output when permitted. Use Terminal Commander for long, noisy, broad, uncertain, remote, or supervised work. Honor required tools and permissions, preserve the shell, profile, environment, and working directory, and never route around a denial."
+    };
+}
+
+pub const TOOL_STEERING_INSTRUCTIONS: &str = tool_steering_instructions!();
 /// Default maximum total interpreter bytecode CPU feed time per script execution (10s).
 pub const DEFAULT_MAX_FEED_DURATION: Duration = Duration::from_secs(10);
 /// Hard ceiling on interpreter bytecode CPU feed duration (30s).

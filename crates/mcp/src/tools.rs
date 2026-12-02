@@ -1357,7 +1357,10 @@ impl TerminalCommanderMcpServer {
     /// `command_start_combed` — start a non-PTY argv command on the
     /// daemon and return bounded metadata. Never returns raw output.
     #[tool(
-        description = "Run a command and get back ONLY the lines your rules match, not the whole stream. You read the matching signal plus exit code instead of scrolling thousands of lines, which lets you run commands whose output is too big to fit in your context. If zero rules match, command_status still returns a bounded exit receipt (exit code, suppressed-line count, short tail, lines_omitted) so a quiet command never looks broken. Returns job_id, bucket_id, probe_id, initial cursor; no other stdout/stderr text is returned. After starting, consume signals with bucket_wait and read the exit state with command_status; for a quick command prefer run_and_watch. Argv only; shell interpreters are denied only when a hardened profile turns allow_shell off. Example: {\"argv\":[\"git\",\"status\"]} (optional cwd and rules). Argv is the primary path for ordinary commands, including tiny one-offs. Use shell_exec only when shell syntax is required (allow_shell is on in the default full_access profile). A pipeline in a shell -c/-lc script may report only its last stage's exit code (unless the script sets pipefail); command_status then sets pipeline_exit_masked:true (not detected for cmd /C or pwsh -Command). On Windows, do not pass bare /home/... paths in argv — prefix with wsl or use Windows paths. Windows piped children may buffer stdout without a newline; use pty_command_start for live chatty capture. The OS-infrastructure removal safeguard applies in every profile and returns os_critical_path_protected. Optional `limits` ({memory: \"24GiB\" or \"40%\", priority}) caps the job's memory; the reply reports limits_applied."
+        description = concat!(
+            terminal_commander_codemode::tool_steering_instructions!(),
+            " Run a command and get back ONLY the lines your rules match, not the whole stream. You read the matching signal plus exit code instead of scrolling thousands of lines, which lets you run commands whose output is too big to fit in your context. If zero rules match, command_status still returns a bounded exit receipt (exit code, suppressed-line count, short tail, lines_omitted) so a quiet command never looks broken. Returns job_id, bucket_id, probe_id, initial cursor; no other stdout/stderr text is returned. After starting, consume signals with bucket_wait and read the exit state with command_status. Argv only; shell interpreters are denied only when a hardened profile turns allow_shell off. Example: {\"argv\":[\"git\",\"status\"]} (optional cwd and rules). Use shell_exec only when shell syntax is required (allow_shell is on in the default full_access profile). A pipeline in a shell -c/-lc script may report only its last stage's exit code (unless the script sets pipefail); command_status then sets pipeline_exit_masked:true (not detected for cmd /C or pwsh -Command). On Windows, do not pass bare /home/... paths in argv — prefix with wsl or use Windows paths. Windows piped children may buffer stdout without a newline; use pty_command_start for live chatty capture. The OS-infrastructure removal safeguard applies in every profile and returns os_critical_path_protected. Optional `limits` ({memory: \"24GiB\" or \"40%\", priority}) caps the job's memory; the reply reports limits_applied."
+        )
     )]
     async fn command_start_combed(
         &self,
@@ -1415,7 +1418,10 @@ impl TerminalCommanderMcpServer {
     /// bucket_wait (bounded) -> command_status so the agent needs ONE
     /// call instead of four.
     #[tool(
-        description = "Run a command and get its matching signals AND exit code in ONE call. Composes start + bounded wait + status so you don't poll. Pass inline `rules` (minimal: [{\"pattern\": \"ERROR\"}]) to comb the output; returns {signals, exit_code, state, receipt, complete, wait_exhausted, cursor, degraded, recover_hint, outcome_trust}. `outcome_trust` reports how the daemon knows the returned state/exit_code (observed | reconstructed | abandoned; a job whose end was never recorded comes back as a typed `JobLost` error instead) and, like degraded/recover_hint, is present on EVERY payload rather than only the unusual ones; see command_status for the full meaning of each value. A quiet command (no rule matches) returns a bounded receipt instead of an error — TC never bounces you to the shell for running a small command. Bounded: waits up to wait_ms (default 5000; the maximum is the daemon's `run_and_watch_max_wait_ms` from `policy_status`: 1 h under full_access, 60000 on a hardened profile) as a WALL-CLOCK budget (honored within one ~1s slice plus a round-trip) and returns up to max_signals (default 50). If `complete` is false (wait_exhausted), the command is STILL RUNNING (elapsed_ms/last_output_age_ms show liveness); continue signals with bucket_wait using the returned bucket_id/cursor/timeout_ms, and poll command_status with job_id for final state/exit_code. command_status does not return signals. If `degraded` is true, an IPC error interrupted the wait but the job is still tracked: confirm daemon health, then follow recover_hint — once a job_id exists this call returns a degraded, job-identified result, never a bare error. Argv only; shell interpreters are denied only when a hardened profile turns allow_shell off. Example: {\"argv\":[\"git\",\"status\"]} (optional cwd and rules). Argv is the primary path for ordinary commands, including tiny one-offs. Use shell_exec only when shell syntax is required (allow_shell is on in the default full_access profile). pipeline_exit_masked:true means a pipeline was detected in the shell -c/-lc script: exit_code may reflect only its last stage (unless the script sets pipefail). On Windows, piped children may show zero frames while still running (stdout buffering); pty_command_start avoids this. The OS-infrastructure removal safeguard applies in every profile and returns os_critical_path_protected. Optional `limits` ({memory: \"24GiB\" or \"40%\", priority}) caps the job's memory; the reply reports limits_applied."
+        description = concat!(
+            terminal_commander_codemode::tool_steering_instructions!(),
+            " Run a command and get its matching signals AND exit code in ONE call. Composes start + bounded wait + status so you don't poll. Pass inline `rules` (minimal: [{\"pattern\": \"ERROR\"}]) to comb the output; returns {signals, exit_code, state, receipt, complete, wait_exhausted, cursor, degraded, recover_hint, outcome_trust}. `outcome_trust` reports how the daemon knows the returned state/exit_code (observed | reconstructed | abandoned; a job whose end was never recorded comes back as a typed `JobLost` error instead) and, like degraded/recover_hint, is present on EVERY payload rather than only the unusual ones; see command_status for the full meaning of each value. A quiet command (no rule matches) returns a bounded receipt instead of an error. Bounded: waits up to wait_ms (default 5000; the maximum is the daemon's `run_and_watch_max_wait_ms` from `policy_status`: 1 h under full_access, 60000 on a hardened profile) as a WALL-CLOCK budget (honored within one ~1s slice plus a round-trip) and returns up to max_signals (default 50). If `complete` is false (wait_exhausted), the command is STILL RUNNING (elapsed_ms/last_output_age_ms show liveness); continue signals with bucket_wait using the returned bucket_id/cursor/timeout_ms, and poll command_status with job_id for final state/exit_code. command_status does not return signals. If `degraded` is true, an IPC error interrupted the wait but the job is still tracked: confirm daemon health, then follow recover_hint — once a job_id exists this call returns a degraded, job-identified result, never a bare error. Argv only; shell interpreters are denied only when a hardened profile turns allow_shell off. Example: {\"argv\":[\"git\",\"status\"]} (optional cwd and rules). Use shell_exec only when shell syntax is required (allow_shell is on in the default full_access profile). pipeline_exit_masked:true means a pipeline was detected in the shell -c/-lc script: exit_code may reflect only its last stage (unless the script sets pipefail). On Windows, piped children may show zero frames while still running (stdout buffering); pty_command_start avoids this. The OS-infrastructure removal safeguard applies in every profile and returns os_critical_path_protected. Optional `limits` ({memory: \"24GiB\" or \"40%\", priority}) caps the job's memory; the reply reports limits_applied."
+        )
     )]
     async fn run_and_watch(
         &self,
@@ -3660,19 +3666,7 @@ impl TerminalCommanderMcpServer {
     /// `command` -- run + observe + stream a one-shot command (compact surface).
     #[tool(
         name = "command",
-        description = "Run and observe a one-shot command. Minimal argv example: {\"action\":\"run_and_watch\",\"argv\":[\"git\",\"status\"]}. Key contracts: \
-`run_and_watch`: `argv` + `wait_ms` (default 5,000; max 60,000; not `timeout_ms`). \
-`run` starts immediately; `run` + `wait_ms` is accepted as `run_and_watch` so the requested wait is honored. \
-If incomplete, resume signals with `wait`: `bucket_id` + `cursor` + `timeout_ms` + optional `max_signals` \
-(not `job_id` or `wait_ms`), and check state with `status`: `job_id`. \
-`grace_ms` is start-time policy for `run` / `run_and_watch`; `stop` reuses that policy and accepts `job_id` only. \
-`summary`: `bucket_id` only (no `compact`). `output_tail`: `job_id` plus optional `max_lines`, `max_bytes`, \
-and `strip_ansi` (render-only; raw frames stay intact). `exec`: `shell_line` (policy-gated); common pipelines are \
-executed unchanged and an omitted shell uses the highest-ranked confirmed host route; inspect status \
-system_discover for host-specific syntax. Shell-side tail/head/grep makes the receipt observability-limited because discarded \
-lines never reach TC; use `run_and_watch` + rules or `files` search when full evidence matters. \
-Other actions: run, output_tail, stop, events, event_context, sub_open, sub_pull, \
-sub_seek, sub_close, sub_list."
+        description = crate::surface_list::COMMAND_FACADE_DESCRIPTION
     )]
     pub(crate) async fn command_facade(
         &self,
@@ -3871,7 +3865,7 @@ and their argv_template. Use a native shell route with exec, shell=route.executa
     /// `code_execute` -- stateless pure-Rust Python 3.14-subset runner for `TC_SURFACE=code`.
     #[tool(
         name = "code_execute",
-        description = "Execute a Python 3.14-subset script in a pure-Rust zero-egress sandbox with all 60 Terminal Commander operations pre-bound as keyword-only functions (e.g. run_and_watch(argv=[...]), bucket_events_since(...), event_context(...), command_output_tail(...)). Intermediate outputs stay in Rust RAM; the final expression is returned as JSON."
+        description = crate::code_mode::CODE_EXECUTE_DESCRIPTION
     )]
     pub(crate) async fn code_execute(
         &self,
@@ -4007,10 +4001,16 @@ impl ServerHandler for TerminalCommanderMcpServer {
         let active_surface = self
             .surface_override
             .unwrap_or_else(crate::surface::surface_from_env);
-        let instructions = if active_surface == crate::surface::Surface::Code {
-            crate::code_mode::CODE_SURFACE_INSTRUCTIONS.to_owned()
-        } else {
-            "Terminal Commander runs commands and returns STRUCTURED SIGNALS, not raw output: your keyword/regex rules select the matching events, so noisy or long commands never flood your context. Routing: quick command -> run_and_watch (argv; start + bounded wait, one call). Long work -> command_start_combed, then bucket_wait in bounded slices and command_status for the exit state. No rule matched -> command_status returns a bounded receipt (exit code, suppressed-line count, last lines; lines_omitted counts what the tail leaves out). More output -> command_output_tail. Use shell_exec only for pipelines, compounds, or redirects. The default full_access profile inherits your harness's trust (nothing is denied unless a hardened profile is set); the one exception in every profile is the OS-infrastructure removal safeguard (os_critical_path_protected).".to_owned()
+        let instructions = match active_surface {
+            crate::surface::Surface::Code => crate::code_mode::CODE_SURFACE_INSTRUCTIONS,
+            crate::surface::Surface::Compact => concat!(
+                terminal_commander_codemode::tool_steering_instructions!(),
+                " Terminal Commander saves context with STRUCTURED SIGNALS selected by your keyword or regex rules. Use `command` with `run_and_watch` for argv plus a bounded wait, or `run` then `wait` and `status` for long jobs. Quiet jobs return a bounded receipt. Use `output_tail` for more output and `exec` when shell syntax is required."
+            ),
+            crate::surface::Surface::Full => concat!(
+                terminal_commander_codemode::tool_steering_instructions!(),
+                " Terminal Commander saves context with STRUCTURED SIGNALS selected by your keyword or regex rules. `run_and_watch` starts argv with a bounded wait. For longer jobs use `command_start_combed`, then `bucket_wait` and `command_status`. Quiet jobs return a bounded receipt; use `command_output_tail` for more output. Use `shell_exec` when shell syntax is required. The default full_access profile inherits harness trust; the OS-infrastructure removal safeguard applies in every profile."
+            ),
         };
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(

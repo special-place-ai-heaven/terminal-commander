@@ -134,19 +134,17 @@ authorization and semantics before considering it.
 
 ## Choosing native tools or TC
 
-Codex loads the [routing table in `AGENTS.md`](../../AGENTS.md#native-tools-or-terminal-commander)
-with this project. To use it in another repository, copy the section into
-that project's agent instructions. The policy works with native tools and
-shells on Windows and Linux when both lanes are available. For small, fast,
-local work with bounded output, use the equivalent native tool. For work
-that could run long, flood the transcript, or need a job handle, use TC.
+All three MCP surfaces publish the same steering guidance. Codex also loads
+the [detailed `AGENTS.md` routing table](../../AGENTS.md#native-tools-or-terminal-commander)
+in this project. Use that table in clients that omit MCP metadata. Steering
+works with native tools and shells on Windows and Linux when both are
+available. Use the equivalent native tool for small, fast, bounded local work.
+Use TC for work that could run long, flood the transcript, or need a job handle.
 
-The model applies the table before choosing a tool, in the same decision it
-already makes. The native lane makes zero calls to TC. MCP descriptions and
-initialize instructions can give hints to clients that expose them. A TC
-implementation or a pre-tool hook receives a call after the model picked a
-tool, so neither provides this direct path. Harness setup registers the MCP
-server. Other projects opt in through their own instructions.
+The model applies the guidance during the tool choice it already makes.
+The native lane makes zero calls to TC. TC profiles govern execution once
+TC is selected. A host that needs to enforce routing must mediate both
+native and TC calls before dispatch.
 
 Resolve uncertainty in favor of supervision. File size, path locality,
 command resolution, and profile behavior may be unknowable from the text
