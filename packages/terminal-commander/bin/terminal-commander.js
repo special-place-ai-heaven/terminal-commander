@@ -56,31 +56,31 @@ function parseUpdateArgs(argv) {
 }
 
 function askLine(question) {
-  const readline = require("readline");
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => rl.question(question, (answer) => {
-    rl.close();
-    resolve(answer);
-  }));
+  const input = process.stdin;
+  if (input.readableEnded || input.destroyed) return Promise.resolve(undefined);
+  const readline = require("node:readline");
+  const rl = readline.createInterface({ input, output: process.stdout });
+  return new Promise((resolve) => {
+    rl.once("close", resolve);
+    rl.once("SIGINT", () => {
+      rl.close();
+      process.exit(130);
+    });
+    rl.question(question, (answer) => {
+      resolve(answer);
+      rl.close();
+    });
+  });
 }
 
-/** Mode for this update: flag, else a menu at a terminal, else undefined (keep configured). */
-function resolveUpdateMode(flagMode) {
+function resolveSurface(flag) {
   const { chooseSurface } = require("../lib/cli/surface_prompt.js");
-  const { claudeSurface } = require("../lib/cli/agent_surface.js");
-  const { claudeCodeMcpConfigPath } = require("../lib/harness/paths.js");
-  let current = "code";
-  try {
-    current = claudeSurface(claudeCodeMcpConfigPath({}));
-  } catch (_e) {
-    /* no home dir: keep the server default */
-  }
-  return chooseSurface({
-    flag: flagMode,
-    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-    current,
-    ask: askLine,
-  });
+  const { isCiOrNonInteractive } = require("../lib/bootstrap/skip.js");
+  const { npm_lifecycle_event: event, npm_lifecycle_script: script } = process.env;
+  const npmInstallHook = script != null && ["preinstall", "install", "postinstall"].includes(event);
+  const interactive = !flag && Boolean(process.stdin.isTTY && process.stdout.isTTY)
+    && !isCiOrNonInteractive() && !npmInstallHook;
+  return chooseSurface({ flag, interactive, ask: askLine });
 }
 
 function isJsCliRequest(argv) {
@@ -207,7 +207,7 @@ async function runUpdate() {
     process.stderr.write(`${parsed.error}\n`);
     process.exit(64);
   }
-  const mode = await resolveUpdateMode(parsed.mode);
+  const mode = await resolveSurface(parsed.mode);
   const invocation = npmInvocation();
   if (!invocation) {
     process.stderr.write(
@@ -354,7 +354,7 @@ function reregisterHarnesses(mode, done) {
   // An explicit surface must reach every harness; Codex only rewrites its entry under --force.
   const setupArgs = mode ? ["setup", "harness", "--surface", mode, "--force"] : ["setup", "harness"];
   const child = spawn(process.execPath, [entry, ...setupArgs], {
-    stdio: "inherit",
+    stdio: ["ignore", "inherit", "inherit"],
     shell: false,
     env: process.env,
   });
@@ -396,7 +396,7 @@ function writeCliResult(result) {
 
 function runJsCli() {
   const { run } = require("../lib/cli/run.js");
-  run({ argv: args })
+  run({ argv: args, resolveSurface })
     .then(writeCliResult)
     .catch((err) => {
       process.stderr.write(

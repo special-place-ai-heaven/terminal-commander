@@ -117,8 +117,12 @@ async function run(opts) {
         });
       }
       if (parsed.subcommand === "harness" || parsed.subcommand == null) {
+        const flags = parsed.flags;
+        if (!flags.surface && !flags["dry-run"] && !flags["print-config"]) {
+          flags.surface = await o.resolveSurface?.();
+        }
         return runSetupHarness({
-          flags: parsed.flags,
+          flags,
           platform,
           env,
           detect: o.detect,

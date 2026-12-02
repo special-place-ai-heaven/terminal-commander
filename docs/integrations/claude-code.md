@@ -81,23 +81,14 @@ SEP-2549 cache hints `ttlMs: 0` and `cacheScope: "public"` (#191
 emit-conform). Claude Code **2.1.283** and later lists Terminal Commander
 tools on a tip that includes that emit.
 
-Expected Terminal Commander tools include `system_discover`, `health`,
-`policy_status`, `command_start_combed`, `bucket_wait`,
-`bucket_events_since`, `command_status`, `file_read_window`, `file_search`,
-`file_watch_start`, `file_watch_stop`, `file_watch_list`, `pty_command_start`,
-`pty_command_write_stdin`, `pty_command_stop`, `pty_command_list`,
-`registry_*`, `runtime_state`, `probe_list`, and `probe_status`.
+The default Code Mode tools are `code_search`, `code_execute`, and `status`.
+Call `status` and check for `ok: true` and `surface: "code"`.
 
 ## Minimal Flow
 
-Ask Claude Code to:
-
-1. Call `system_discover`.
-2. Call `command_start_combed` with argv `["echo", "hello"]`.
-3. Call `bucket_wait` with the returned `bucket_id` and `cursor: 0`.
-4. Call `command_status` with the returned `job_id`.
-
-Every response is bounded JSON.
+Ask Claude Code to run the [Code Mode example](../../README.md#mcp-tool-surface)
+through `code_execute`. The optional Claude Code REPL can also call these
+MCP tools. See the [client-side setup notes](../../README.md#client-side-tool-exposure).
 
 Claude may paraphrase PolicyDenied in prose instead of echoing A2 wire
 fields. That is harness presentation, not a tip defect.

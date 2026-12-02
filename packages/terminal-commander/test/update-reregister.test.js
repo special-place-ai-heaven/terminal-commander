@@ -41,6 +41,10 @@ function makeSpawnRecorder(tmpDir, recordPath) {
   const body = `
 "use strict";
 Object.defineProperty(process, "platform", { value: "linux" });
+if (process.env.__TEST_TTY__ === "1") {
+  Object.defineProperty(process.stdin, "isTTY", { value: true });
+  Object.defineProperty(process.stdout, "isTTY", { value: true });
+}
 const cp = require("child_process");
 const fs = require("fs");
 const recordPath = ${JSON.stringify(recordPath)};
@@ -48,10 +52,10 @@ const npmExit = Number(process.env.__TEST_NPM_EXIT__ || "0");
 let spawnCount = 0;
 const { EventEmitter } = require("events");
 
-function record(command, args) {
+function record(command, args, stdio) {
   let list = [];
   try { list = JSON.parse(fs.readFileSync(recordPath, "utf8")); } catch (_e) { list = []; }
-  list.push({ command: String(command), args: (args || []).map(String) });
+  list.push({ command: String(command), args: (args || []).map(String), stdio });
   fs.writeFileSync(recordPath, JSON.stringify(list), "utf8");
 }
 
@@ -66,8 +70,8 @@ cp.execFileSync = function patchedExecFileSync(_command, args) {
 };
 
 const realSpawn = cp.spawn;
-cp.spawn = function patchedSpawn(command, args, _opts) {
-  record(command, args);
+cp.spawn = function patchedSpawn(command, args, opts) {
+  record(command, args, opts?.stdio);
   spawnCount += 1;
   const isFirst = spawnCount === 1;
   const child = new EventEmitter();
@@ -206,13 +210,14 @@ test("bin/terminal-commander.js wires the re-register into the npm-success branc
 
 // Run `update` with no npm environment variables (as when typed in a shell) and
 // the given answer to `npm root -g`; returns the result and recorded spawns.
-function runUpdateWithNpmRoot(npmRoot, extraArgs = []) {
+function runUpdateWithNpmRoot(npmRoot, extraArgs = [], input) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tc-update-root-"));
   try {
     const recordPath = path.join(tmpDir, "spawns.json");
     fs.writeFileSync(recordPath, "[]", "utf8");
     const injector = makeSpawnRecorder(tmpDir, recordPath);
-    const env = { ...process.env, __TEST_NPM_EXIT__: "0" };
+    const baseEnv = input === undefined ? process.env : { SystemRoot: process.env.SystemRoot, __TEST_TTY__: "1" };
+    const env = { ...baseEnv, __TEST_NPM_EXIT__: "0" };
     for (const key of Object.keys(env)) {
       if (/^npm_config_prefix$|^PREFIX$|^__TEST_NPM_ROOT__$/i.test(key)) delete env[key];
     }
@@ -228,7 +233,8 @@ function runUpdateWithNpmRoot(npmRoot, extraArgs = []) {
     const result = spawnSync(process.execPath, ["--require", injector, UPDATE_SHIM, "update", ...extraArgs], {
       encoding: "utf8",
       timeout: 30_000,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      input,
       shell: false,
       env,
     });
@@ -323,11 +329,12 @@ test("update says plainly why setup was not re-run when npm cannot report its ro
 });
 
 test("update --surface full passes the surface and --force to setup harness", () => {
-  const { result, spawns } = runUpdateWithNpmRoot("custom", ["--surface", "full"]);
+  const { result, spawns } = runUpdateWithNpmRoot("custom", ["--surface", "full"], "\n");
   assert.equal(result.status, 0, `stderr=${result.stderr}`);
   const setupSpawn = spawns.find(isSetupHarnessSpawn);
   assert.ok(setupSpawn, `expected a 'setup harness' spawn; spawns=${JSON.stringify(spawns)}`);
   assert.deepEqual(setupSpawn.args.slice(1), ["setup", "harness", "--surface", "full", "--force"]);
+  assert.doesNotMatch(result.stdout, /Tool surface:/);
   assert.match(result.stdout, /tool surface set to full/);
 });
 
@@ -336,6 +343,25 @@ test("update without a terminal and without --surface keeps the configured surfa
   assert.equal(result.status, 0, `stderr=${result.stderr}`);
   assert.deepEqual(spawns.find(isSetupHarnessSpawn).args.slice(1), ["setup", "harness"]);
   assert.match(result.stdout, /tool surface unchanged/);
+});
+
+test("interactive update picks Code Mode on Enter and leaves repair unattended on EOF", () => {
+  for (const [input, flags] of [["\n", ["--surface", "code", "--force"]], ["", []]]) {
+    const { result, spawns } = runUpdateWithNpmRoot("custom", [], input);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /\[1\] Code mode/);
+    assert.match(result.stdout, /Choose 1-3 \[1\]/);
+    const setupSpawn = spawns.find(isSetupHarnessSpawn);
+    assert.deepEqual(setupSpawn.args.slice(1), ["setup", "harness", ...flags]);
+    assert.equal(setupSpawn.stdio[0], "ignore");
+  }
+});
+
+test("Ctrl+C cancels update before npm starts", () => {
+  const { result, spawns } = runUpdateWithNpmRoot("custom", [], "\x03");
+  assert.equal(result.status, 130, result.stderr);
+  assert.match(result.stdout, /Tool surface:/);
+  assert.deepEqual(spawns, []);
 });
 
 test("update rejects an unknown surface before running npm", () => {

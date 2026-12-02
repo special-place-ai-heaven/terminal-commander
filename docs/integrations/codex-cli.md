@@ -116,31 +116,114 @@ the opt-in logon-task option.
 2. Start a new Codex CLI session.
 3. Ask Codex to list available MCP tools.
 
-Expected Terminal Commander tools include `system_discover`, `health`,
-`policy_status`, `command_start_combed`, `bucket_wait`,
-`bucket_events_since`, `command_status`, `file_read_window`, `file_search`,
-`file_watch_start`, `file_watch_stop`, `file_watch_list`, `pty_command_start`,
-`pty_command_write_stdin`, `pty_command_stop`, `pty_command_list`,
-`registry_*`, `runtime_state`, `probe_list`, and `probe_status`.
+The default Code Mode tools are `code_search`, `code_execute`, and `status`.
+Call `status` and check for `ok: true` and `surface: "code"`.
 
 ## Minimal Flow
 
-Ask the assistant to:
-
-1. Call `system_discover`.
-2. Call `command_start_combed` with argv `["echo", "hello"]`.
-3. Call `bucket_wait` with the returned `bucket_id` and `cursor: 0`.
-4. Call `command_status` with the returned `job_id`.
-
-Every response is bounded JSON. Raw stdout/stderr should not be pasted into the
-conversation.
+Ask Codex to run the [Code Mode example](../../README.md#mcp-tool-surface)
+through `code_execute`. Use `system_discover()` through `code_execute` to
+inspect the current execution routes.
 
 `allow_shell` is on in the default `full_access` profile (TC inherits the
 harness's trust); a hardened config sets `[policy.caps] allow_shell = false`. If
 `system_discover` shows `shell_exec` `available: false`, or a shell call
-is PolicyDenied, follow `recover_hint` `retry_with_argv` (argv
-`run_and_watch` / `command_start_combed`) first; the deny names the
-profile and the config key that changes it.
+is PolicyDenied, stop that shell invocation. The denial identifies the policy
+and may suggest an independently permitted direct argv operation. Verify its
+authorization and semantics before considering it.
+
+## Choosing native tools or TC
+
+All three MCP surfaces publish the same steering guidance. Codex also loads
+the [detailed `AGENTS.md` routing table](../../AGENTS.md#native-tools-or-terminal-commander)
+in this project. Use that table in clients that omit MCP metadata. Steering
+works with native tools and shells on Windows and Linux when both are
+available. Use the equivalent native tool for small, fast, bounded local work.
+Use TC for work that could run long, flood the transcript, or need a job handle.
+
+The model applies the guidance during the tool choice it already makes.
+The native lane makes zero calls to TC. TC profiles govern execution once
+TC is selected. A host that needs to enforce routing must mediate both
+native and TC calls before dispatch.
+
+Resolve uncertainty in favor of supervision. File size, path locality,
+command resolution, and profile behavior may be unknowable from the text
+alone. The policy is model guidance. Existing approvals and TC policy still
+apply, and shell semantics matter. For example, TC's PowerShell shell lane
+uses `-NoProfile`; use a permitted matching invocation if the profile is
+required, or hold when no such invocation is available. Follow a running job
+through its original handle and report its observed outcome.
+
+For supervised work, use one `run_and_watch` when its bounded receipt is
+enough. Use Code Mode to compose an irreducible shell start, bucket wait,
+and status read in one model tool call. Reuse an existing bucket cursor and
+active registry rules or recipes. Return the relevant signals and receipt
+instead of reading all captured output back into the transcript.
+
+### Reproduce the steering checks
+
+Run the corpus and benchmark with Python 3.10+ and a running local TC Code Mode
+daemon. `cases` shows inputs without the reference routes. Have an agent apply
+the policy to that batch and save its `case_id` to `native`, `tc`, or `hold`
+mapping in `decisions.json`. `grade` checks the mapping against the references.
+
+```text
+python scripts/bench/steering_benchmark.py cases
+python scripts/bench/steering_benchmark.py grade decisions.json
+python scripts/bench/steering_benchmark.py measure --mcp <native-adapter-path> --samples 20 --warmups 3 --decisions decisions.json
+```
+
+Use the Linux adapter and `python3` from inside WSL. For profile-independent Bash
+work, `--linux-no-profile` matches the native and TC argv flags and omits the TC
+shell lane, which uses a login shell. `--socket` selects an explicit endpoint.
+The runner executes fixed synthetic fixtures and the selected shell's normal
+startup. Shell flags, directory, and fixture environment overrides match within
+a comparison. The native runner and daemon can inherit different base
+environments.
+
+The runner measures local process launch and completion, warm MCP round trips,
+returned bytes, and follow-ups. Its steering arm replays the batch decisions
+without an extra provider call. The native measurements use local subprocesses,
+so Codex tool transport and in-turn model latency are outside those timings.
+
+### Windows and WSL measurements
+
+On 2026-12-02, TC 0.5.1 ran 20 samples per fixture and path on Windows
+with PowerShell 7.6.6 and in WSL Ubuntu with Bash 5.2.21. Values are p50 / p95
+in milliseconds. The startup fixture prints one literal after a fresh shell
+launch. The supervised fixture waits 200 ms, emits one matching signal, and
+produces 96 noise lines.
+
+| Environment and fixture | Native | TC argv | TC shell | Steering replay |
+| --- | ---: | ---: | ---: | ---: |
+| Windows startup | 402.70 / 672.31 | 425.20 / 678.55 | 428.60 / 641.85 | 384.07 / 457.88 |
+| Windows tiny read | 404.46 / 645.24 | 444.20 / 687.00 | 469.26 / 917.04 | 412.30 / 630.76 |
+| Windows supervised output | 620.05 / 741.43 | 660.53 / 726.16 | 673.81 / 987.40 | 676.38 / 897.08 |
+| WSL non-login startup | 1.10 / 1.52 | 6.58 / 514.68 | | 1.36 / 2.76 |
+| WSL non-login tiny read | 1.50 / 2.11 | 6.99 / 74.32 | | 1.61 / 1.98 |
+| WSL non-login supervised output | 203.54 / 204.83 | 233.47 / 268.12 | | 227.75 / 265.55 |
+| WSL login tiny read | 32.98 / 35.67 | 32.04 / 85.95 | 8.46 / 75.03 | 33.02 / 36.47 |
+
+The WSL login result shows that shell startup and the inherited environment
+can outweigh the routing advantage. Preserve a required profile. Warm local
+MCP no-op p50 / p95 was 0.16 / 0.20 ms on Windows and 0.19 / 0.27 ms in the
+WSL login run. The supervised fixture returned a median 1,832 native output
+bytes versus a 490-byte TC reply on Windows, and 1,735 versus 489 in the WSL
+non-login run. This compares captured native output with the full MCP reply.
+
+Windows and WSL login each measured 260 dispatches, including 100 native
+launches and 160 MCP requests. WSL non-login measured 200 dispatches, split
+evenly between launches and MCP requests. All three runs included 20 no-op
+controls, zero routing requests, and zero follow-up MCP requests. A separate
+live Windows check composed the same three start, wait, and status operations
+in one Code Mode call. Across six samples per path, it used 6 versus 18 tool
+calls and took 1,000 / 1,108 ms versus 1,457 / 1,712 ms.
+
+A verifier routed all 55 blind corpus cases correctly, including all 37
+cases requiring TC. Live checks verified native selection for small Windows
+work, bounded TC output, and cancellation of the original job tree on both
+systems. This evidence covers the tested inputs. With arbitrary scripts and
+unresolved execution context, default to TC or hold for a prerequisite.
 
 ## Troubleshooting
 

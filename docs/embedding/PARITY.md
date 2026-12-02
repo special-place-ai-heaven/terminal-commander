@@ -33,6 +33,12 @@ or method directly. MCP JSON rendering and CLI text formatting remain adapter
 responsibilities. The shared `run_and_watch` composition is available explicitly,
 including its degraded-result semantics.
 
+Code Mode exposes the same operation catalogue to the daemon adapter and an
+embedded `AsyncIpcCaller` over `EmbeddedEngine::execute`. The host supplies
+transport-specific capabilities and owner interaction. See the
+[host wiring guide](../EMBEDDING.md#code-mode-in-a-host) and
+[`codemode_parity` tests](../../crates/daemon/tests/codemode_parity.rs).
+
 Remote `target_list`/`target_probe` and `target_id` routing select another daemon
 through the MCP/host transport. They do not create additional engine behavior.
 An embedded instance intentionally has no implicit remote attachment: the host

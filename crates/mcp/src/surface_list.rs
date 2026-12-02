@@ -25,7 +25,9 @@ use crate::surface::Surface;
 /// Description for the `command` facade. Kept identical to the `#[tool]`
 /// attribute on `command_facade` in `tools.rs` so the compact-surface entry
 /// matches the router-advertised entry verbatim.
-pub(crate) const COMMAND_FACADE_DESCRIPTION: &str = "Run and observe a one-shot command. Minimal argv example: {\"action\":\"run_and_watch\",\"argv\":[\"git\",\"status\"]}. Key contracts: \
+pub(crate) const COMMAND_FACADE_DESCRIPTION: &str = concat!(
+    terminal_commander_codemode::tool_steering_instructions!(),
+    " Run and observe a one-shot command. Minimal argv example: {\"action\":\"run_and_watch\",\"argv\":[\"git\",\"status\"]}. Key contracts: \
 `run_and_watch`: `argv` + `wait_ms` (default 5,000; max 60,000; not `timeout_ms`). \
 `run` starts immediately; `run` + `wait_ms` is accepted as `run_and_watch` so the requested wait is honored. \
 If incomplete, resume signals with `wait`: `bucket_id` + `cursor` + `timeout_ms` + optional `max_signals` \
@@ -37,7 +39,8 @@ executed unchanged and an omitted shell uses the highest-ranked confirmed host r
 system_discover for host-specific syntax. Shell-side tail/head/grep makes the receipt observability-limited because discarded \
 lines never reach TC; use `run_and_watch` + rules or `files` search when full evidence matters. \
 Other actions: run, output_tail, stop, events, event_context, sub_open, sub_pull, \
-sub_seek, sub_close, sub_list.";
+sub_seek, sub_close, sub_list."
+);
 
 /// Description for the `session` facade.
 pub(crate) const SESSION_FACADE_DESCRIPTION: &str = "PTY commands and persistent shell sessions. To start a PTY command use \

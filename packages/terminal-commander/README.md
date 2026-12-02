@@ -17,6 +17,9 @@ Configure or repair harnesses explicitly:
 terminal-commander setup harness
 ```
 
+Interactive setup offers Code Mode, MCP full, and MCP compact. Enter selects
+Code Mode. Use `--surface` to make scripts select a specific surface.
+
 Or target one provider:
 
 ```powershell
@@ -54,11 +57,11 @@ terminal-commander update
 
 This runs `npm install -g terminal-commander@latest`.
 
-At a terminal, `update` asks which tool surface to configure (code mode,
-MCP full, or MCP compact; Enter keeps the current one). Agents and scripts
-pass `--surface code|mcp-full|mcp-compact` instead; with no terminal and no flag the
-configured surface is kept. It prints the installed version and reminds you to
-restart running agent sessions, whose adapters the update stops.
+At a terminal, `update` offers the same surface picker and Enter selects Code
+Mode. Agents and scripts can pass `--surface code|mcp-full|mcp-compact`.
+Unattended update with no flag keeps the configured surface. The command
+prints the installed version and reminds you to restart agent sessions, whose
+adapters the update stops.
 
 On Windows, update first runs a native scoped lock preflight. It asks matching
 daemons to exit, then terminates Terminal Commander binaries still running from
@@ -76,11 +79,13 @@ downloaded scripts.
 
 ## LLM Trust Contract
 
-`system_discover` is the source of truth for the live MCP tool catalogue. It is
-callable even when the daemon is down and reports `daemon_available` plus
-per-tool `requires_daemon`, `available`, and `unavailable_reason` fields. Tools
-that require the daemon report `daemon_unavailable` instead of forcing clients
-to infer reachability from raw pipe or socket errors.
+Code Mode is the default MCP surface. It exposes `code_search`, `code_execute`,
+and `status`. Use `terminal-commander setup harness --surface code` to refresh
+detected clients with an explicit Code Mode setting.
+
+In Code Mode, `code_search` lists operation signatures without a live daemon.
+Call `status` to check daemon reachability, then invoke `system_discover`
+through `code_execute` for live capabilities and execution routes.
 
 The admin CLI also refuses fake offline success. Daemon-backed inspection
 commands that are not wired to live daemon IPC exit `69` with an unavailable
@@ -93,19 +98,21 @@ Optional platform dependencies:
 - `@terminal-commander/linux-x64`
 - `@terminal-commander/linux-arm64`
 - `@terminal-commander/windows-x64`
-- `@terminal-commander/mac-x64`
-- `@terminal-commander/mac-arm64`
 
 Windows uses the native `@terminal-commander/windows-x64` package by default.
 The legacy Windows-to-WSL bridge is opt-in with `TC_USE_LEGACY_WSL_BRIDGE=1`.
 
 ## Build Provenance
 
-Current native packages are compiled with Rust 1.97.1. Installing Terminal
-Commander does not require Rust; the workspace's supported MSRV remains a
-separate source-development contract.
+The platform packages supply prebuilt binaries. Source builds use the
+[workspace toolchain pin](https://github.com/special-place-ai-heaven/terminal-commander/blob/main/rust-toolchain.toml).
 
 ## Documentation
+
+When a harness provides both native tools and Terminal Commander, the MCP
+adapter guides agents to run known fast, local work directly and use TC for
+supervision or bounded output. See the [tool steering guide](https://github.com/special-place-ai-heaven/terminal-commander/blob/main/docs/integrations/codex-cli.md#choosing-native-tools-or-tc)
+for the project routing table and Windows and WSL benchmark results.
 
 Full README, architecture diagrams, and integration guides:
 

@@ -11,8 +11,7 @@
 //!    nor `code_execute` leaks onto `Surface::Full`), and `tool_catalogue()`
 //!    stays exact 60 entries.
 //! 3. `ServerHandler::get_info().instructions` on `Surface::Code` returns
-//!    `CODE_SURFACE_INSTRUCTIONS` (`<= 850` chars), while `Surface::Full` keeps
-//!    its default instructions untouched.
+//!    `CODE_SURFACE_INSTRUCTIONS` (`<= 850` chars).
 //! 4. Admission gate rejects unlisted granular/compact tools on `Surface::Code`
 //!    with guidance naming `code_execute` and `TC_SURFACE=full`.
 //! 5. Offline `code_search` works without a live daemon; offline `status`
@@ -302,6 +301,59 @@ async fn code_surface_lists_three_slim_tools_within_byte_budget_and_leaves_full_
     let _ = full_client.cancel().await;
 }
 
+#[tokio::test]
+async fn discovery_and_command_tool_descriptions_steer_before_dispatch() {
+    let steering = terminal_commander_codemode::TOOL_STEERING_INSTRUCTIONS;
+    for phrase in [
+        "known fast, local work with bounded output when permitted",
+        "long, noisy, broad, uncertain, remote, or supervised work",
+        "preserve the shell, profile, environment, and working directory",
+        "never route around a denial",
+    ] {
+        assert!(
+            steering.contains(phrase),
+            "embedded steering needs {phrase:?}"
+        );
+    }
+
+    for (surface, count, command_tools) in [
+        (Surface::Code, 3, &["code_execute"][..]),
+        (Surface::Compact, 6, &["command"][..]),
+        (
+            Surface::Full,
+            60,
+            &["run_and_watch", "command_start_combed"][..],
+        ),
+    ] {
+        let (server, client) = paired_offline_service(surface).await;
+        let peer = client.peer_info().expect("server/discover metadata");
+        let instructions = peer
+            .instructions
+            .as_deref()
+            .expect("server/discover instructions");
+        assert_eq!(
+            server.service().get_info().instructions.as_deref(),
+            Some(instructions)
+        );
+        assert!(instructions.chars().count() <= 850);
+        assert!(
+            instructions.starts_with(steering),
+            "{surface:?} instructions"
+        );
+
+        let tools = client.list_all_tools().await.expect("discover tools");
+        assert_eq!(tools.len(), count, "{surface:?} tool count");
+        for name in command_tools {
+            let description = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == *name)
+                .and_then(|tool| tool.description.as_deref())
+                .expect("command tool description");
+            assert!(description.starts_with(steering), "{surface:?} {name}");
+        }
+        let _ = client.cancel().await;
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_surface_gate_and_offline_honesty() {
     let (_server, client) = paired_offline_service(Surface::Code).await;

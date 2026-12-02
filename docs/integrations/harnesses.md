@@ -110,14 +110,16 @@ and Amazon Q are not automatically registered by this implementation.
 | Codex CLI | Start a new session; project configuration also requires a trusted project. |
 | Claude Code | Restart the session and inspect `/mcp`. |
 | Claude Desktop | Fully quit and restart the application. |
-| Gemini CLI | Run `/mcp reload` or restart the session. |
+| Gemini CLI | In a trusted folder, run `/mcp reload` or restart the session. |
 | OMP | Run `/mcp reload` or start a new session. |
 | Kilo Code | Refresh/restart its MCP connection through the client UI. |
 | Grok CLI | Restart the client session so it reads the updated configuration. |
 
-Confirm the managed server appears, then call `system_discover` and `health`.
-These live calls verify the client launches the adapter and reaches the daemon;
-writing a configuration file alone does not.
+Confirm the managed server appears. With the default Code Mode surface,
+find `code_search`, `code_execute`, and `status`. Call `status` and check for
+`ok: true` and `surface: "code"`, then run `system_discover()` through
+`code_execute` if you need live execution routes. The full compatibility
+surface exposes `system_discover` and `health` directly.
 
 ## Primary references
 
