@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.2...v0.5.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** refresh stable Rust dependencies ([78a3ac9](https://github.com/special-place-ai-heaven/terminal-commander/commit/78a3ac96017d6fb8c1b45c258aedc1c4ad604f44))
+
 ## [0.5.2](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.1...v0.5.2) (2026-12-02)
 
 
