@@ -9,6 +9,10 @@ field -- that is `docs/mcp/TOOL_CONTROL_SURFACE.md`.
 terminal tool. This page is the map from intent to tool. Every lane
 returns BOUNDED, COMBED signals -- never raw stdout/stderr.
 
+When a harness offers both native tools and TC, apply the
+[pre-tool routing table](../../AGENTS.md#native-tools-or-terminal-commander)
+first. The map below starts once you choose the TC lane.
+
 Language: ASCII only.
 
 ## The one-screen decision tree
@@ -58,12 +62,9 @@ Need to run or observe something?
 |     hardens). Denied is not a cue to call it again.
 |
 +-- PolicyDenied on shell misuse?
-|     If recover_hint = retry_with_recipe, call recipe_run with
-|     intended_example {"recipe_id":"...","scope":{"kind":"global"}}.
-|     Otherwise recover_hint = retry_with_argv. Retry run_and_watch with
-|     {"argv":["git","status"]}. Do not thrash the schema. The deny
-|     names the operator knob ([policy.caps] allow_shell = true); argv
-|     is still the first retry.
+|     Stop the denied invocation. A recovery hint can identify a direct
+|     argv operation or an activated recipe. Verify the alternative's
+|     independent authorization and semantics before considering it.
 |     Guide: docs/integrations/recipe-registry.md.
 |
 +-- Multi-step work that shares cwd/env (cd build; cmake ..; make)?
@@ -162,17 +163,18 @@ A matching recipe uses `crates/mcp/tests/fixtures/a2/retry_with_recipe.json`.
   `shell_exec` is never offered back
 - `recover_hint` = `retry_with_argv` when no recipe matches
 
-The remedy is that hint: call `run_and_watch` or `command_start_combed`
-with an argv array. Do not thrash schema field names. Argv is the
-first fix; the deny also names the active profile and the config key
-that changes it (`[policy] profile = "full_access"`). Owner decision
+The hint identifies a direct `run_and_watch` or `command_start_combed`
+argv operation for independently authorized, equivalent work. The deny
+also names the active profile and the config key that changes it
+(`[policy] profile = "full_access"`). Owner decision
 (2026-09-28): `full_access` is the default and inherits the harness's trust.
 
 When the daemon sets `recipe_id` and `recipe_scope` on that deny, three
 fields change: `recover_hint` = `retry_with_recipe`, `intended_tool` =
 `recipe_run`, `intended_example` =
-`{"recipe_id":"...","scope":{"kind":"global"}}`. Pass that object
-unchanged. More than one runnable scope keeps the argv steer.
+`{"recipe_id":"...","scope":{"kind":"global"}}`. If the recipe is
+independently authorized and equivalent, pass that object unchanged.
+More than one runnable scope keeps the argv steer.
 Alternatives stay the argv list above. Operator guide:
 `docs/integrations/recipe-registry.md`.
 
