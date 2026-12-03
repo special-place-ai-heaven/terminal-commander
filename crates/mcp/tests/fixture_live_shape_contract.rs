@@ -544,11 +544,11 @@ async fn check_compact_repeat_counts(h: &Harness) {
     ]);
     assert_eq!(run["signals"], expected);
     for tool in ["bucket_events_since", "bucket_wait"] {
-        let mut args = json!({"bucket_id": run["bucket_id"], "cursor": 0, "compact": true});
+        let mut read_params = json!({"bucket_id": run["bucket_id"], "cursor": 0, "compact": true});
         if tool == "bucket_wait" {
-            args["timeout_ms"] = json!(0);
+            read_params["timeout_ms"] = json!(0);
         }
-        let read = h.call(tool, args).await;
+        let read = h.call(tool, read_params).await;
         let matching: Vec<_> = read["events"]
             .as_array()
             .expect("events")

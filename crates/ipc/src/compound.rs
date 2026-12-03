@@ -220,7 +220,12 @@ fn unexpected_response() -> IpcError {
     )
 }
 
-fn wait_request(bucket_id: BucketId, cursor: u64, limit: usize, timeout_ms: u64) -> IpcRequest {
+const fn wait_request(
+    bucket_id: BucketId,
+    cursor: u64,
+    limit: usize,
+    timeout_ms: u64,
+) -> IpcRequest {
     IpcRequest::BucketWait(crate::BucketWaitParams {
         bucket_id,
         cursor,
