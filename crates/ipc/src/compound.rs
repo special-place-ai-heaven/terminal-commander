@@ -8,7 +8,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use terminal_commander_core::{BucketId, SignalEvent};
+use terminal_commander_core::{BucketId, JobId, SignalEvent};
 
 use crate::{
     CommandStartParams, CommandStartResponse, CommandStatusResponse, IpcError, IpcRequest,
@@ -120,16 +120,8 @@ where
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     // Always obtain a real status first, even for a zero wait budget.
     let refresh_count = loop {
-        let status = match call(IpcRequest::CommandStatus(crate::CommandStatusParams {
-            job_id: outcome.start.job_id,
-        }))
-        .await
-        {
-            Ok(IpcResponse::CommandStatus(status)) => status,
-            Ok(_) => {
-                outcome.error = Some(unexpected_response());
-                break 0;
-            }
+        let status = match read_status(outcome.start.job_id, &mut call).await {
+            Ok(status) => status,
             Err(error) => {
                 outcome.error = Some(error);
                 break 0;
@@ -171,6 +163,13 @@ where
                 outcome.error = Some(error);
                 break 0;
             }
+            match read_status(outcome.start.job_id, &mut call).await {
+                Ok(status) => outcome.status = Some(status),
+                Err(error) => {
+                    outcome.error = Some(error);
+                    break 0;
+                }
+            }
             break captured;
         }
     };
@@ -192,6 +191,18 @@ where
     // incompleteness; a signal-cap claim is made only on an uninterrupted result.
     outcome.signals_capped = !outcome.degraded && outcome.signals.len() >= max_signals;
     Ok(outcome)
+}
+
+async fn read_status<F, Fut>(job_id: JobId, call: &mut F) -> Result<CommandStatusResponse, IpcError>
+where
+    F: FnMut(IpcRequest) -> Fut,
+    Fut: Future<Output = Result<IpcResponse, IpcError>>,
+{
+    let request = IpcRequest::CommandStatus(crate::CommandStatusParams { job_id });
+    let IpcResponse::CommandStatus(status) = call(request).await? else {
+        return Err(unexpected_response());
+    };
+    Ok(status)
 }
 
 const fn terminal(state: terminal_commander_core::JobState) -> bool {

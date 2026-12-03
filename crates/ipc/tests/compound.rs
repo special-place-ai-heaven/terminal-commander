@@ -79,6 +79,7 @@ fn zero_budget_starts_once_polls_status_then_drains_and_keeps_identity() {
             Ok(status(&start, JobState::Running)),
             Ok(bucket(&start, 4, 5, vec![signal(&start, 5, false)])),
             Ok(bucket(&start, 5, 6, vec![signal(&start, 6, true)])),
+            Ok(status(&start, JobState::Running)),
         ]);
         let mut calls = Vec::new();
         let outcome = run_and_watch(
@@ -96,11 +97,13 @@ fn zero_budget_starts_once_polls_status_then_drains_and_keeps_identity() {
         .unwrap();
         assert!(matches!(&calls[0], IpcRequest::CommandStartCombed(_)));
         assert!(matches!(&calls[1], IpcRequest::CommandStatus(_)));
+        assert_eq!(calls.len(), 5);
         assert!(
-            calls[2..]
+            calls[2..4]
                 .iter()
                 .all(|r| matches!(r,IpcRequest::BucketWait(p) if p.timeout_ms==Some(0)))
         );
+        assert!(matches!(&calls[4], IpcRequest::CommandStatus(p) if p.job_id == start.job_id));
         assert_eq!(outcome.start.job_id, start.job_id);
         assert_eq!(outcome.start.bucket_id, start.bucket_id);
         assert_eq!(outcome.cursor, 6);
@@ -314,6 +317,7 @@ fn refresh_reads_one_page_when_observation_budget_is_exhausted() {
             Ok(status(&start, JobState::Running)),
             Ok(first),
             Ok(bucket(&start, 9, 9, vec![])),
+            Ok(status(&start, JobState::Running)),
             Ok(bucket(
                 &start,
                 4,
@@ -567,5 +571,109 @@ fn default_signal_cap_ends_wait_and_hard_caps_are_enforced() {
                 assert_eq!(outcome.cursor, 4);
             }
         }
+    });
+}
+
+#[test]
+fn exit_during_final_drain_is_reported_without_restarting() {
+    runtime().block_on(async {
+        let start = started();
+        let mut requests = Vec::new();
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 0,
+                wait_until_exit: true,
+                ..Default::default()
+            },
+            |request| {
+                let step = requests.len();
+                let response = match (&request, step) {
+                    (IpcRequest::CommandStartCombed(_), 0) => {
+                        IpcResponse::CommandStartCombed(start.clone())
+                    }
+                    (IpcRequest::CommandStatus(p), 1) if p.job_id == start.job_id => {
+                        status(&start, JobState::Running)
+                    }
+                    (IpcRequest::BucketWait(p), 2) if p.cursor == 4 && p.timeout_ms == Some(0) => {
+                        bucket(&start, 4, 5, vec![signal(&start, 5, false)])
+                    }
+                    (IpcRequest::BucketWait(p), 3) if p.cursor == 5 && p.timeout_ms == Some(0) => {
+                        bucket(&start, 5, 6, vec![signal(&start, 6, true)])
+                    }
+                    (IpcRequest::CommandStatus(p), 4) if p.job_id == start.job_id => {
+                        status(&start, JobState::Exited)
+                    }
+                    _ => panic!("unexpected request at step {step}: {request:?}"),
+                };
+                requests.push(request);
+                std::future::ready(Ok(response))
+            },
+        )
+        .await
+        .unwrap();
+        let reads = requests
+            .iter()
+            .filter(|r| matches!(r, IpcRequest::CommandStatus(_)))
+            .count();
+        let final_status = outcome.status.unwrap();
+        eprintln!(
+            "status_reads={reads} state={:?} exit_code={:?} complete={} wait_exhausted={}",
+            final_status.state, final_status.exit_code, outcome.complete, outcome.wait_exhausted
+        );
+        assert_eq!(outcome.start.job_id, start.job_id);
+        assert_eq!(outcome.start.bucket_id, start.bucket_id);
+        assert_eq!(outcome.cursor, 6);
+        assert_eq!(outcome.signals.len(), 1);
+        assert_eq!(final_status.state, JobState::Exited);
+        assert_eq!(final_status.exit_code, Some(0));
+        assert!(outcome.complete);
+        assert!(!outcome.wait_exhausted);
+        assert!(!outcome.degraded);
+        assert_eq!(reads, 2);
+    });
+}
+
+#[test]
+fn final_status_failure_preserves_captured_signals_and_cursor() {
+    runtime().block_on(async {
+        let start = started();
+        let first = signal(&start, 5, true);
+        let last = signal(&start, 6, true);
+        let mut replies = VecDeque::from([
+            Ok(IpcResponse::CommandStartCombed(start.clone())),
+            Ok(status(&start, JobState::Running)),
+            Ok(bucket(&start, 4, 5, vec![first.clone()])),
+            Ok(bucket(&start, 5, 6, vec![last.clone()])),
+            Err(IpcError::new(
+                IpcErrorCode::JobLost,
+                "fixture final status lost",
+            )),
+        ]);
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 0,
+                max_signals: 2,
+                ..Default::default()
+            },
+            |_| std::future::ready(replies.pop_front().expect("no optional refresh on failure")),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.start.job_id, start.job_id);
+        assert_eq!(outcome.start.bucket_id, start.bucket_id);
+        assert_eq!(outcome.cursor, 6);
+        assert_eq!(outcome.signals.len(), 2);
+        assert_eq!(outcome.signals[0].event_id, first.event_id);
+        assert_eq!(outcome.signals[1].event_id, last.event_id);
+        assert_eq!(outcome.status.unwrap().state, JobState::Running);
+        assert_eq!(outcome.error.unwrap().code, IpcErrorCode::JobLost);
+        assert!(!outcome.complete);
+        assert!(outcome.wait_exhausted);
+        assert!(!outcome.signals_capped);
+        assert!(outcome.degraded);
+        assert!(replies.is_empty());
     });
 }
