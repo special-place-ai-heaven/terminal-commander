@@ -575,16 +575,21 @@ fn default_signal_cap_ends_wait_and_hard_caps_are_enforced() {
 }
 
 #[test]
-fn exit_during_final_drain_is_reported_without_restarting() {
+fn exit_during_deadline_drain_collects_late_match_and_refreshes_earlier_capture() {
     runtime().block_on(async {
         let start = started();
+        let captured = signal(&start, 6, true);
+        let mut repeated = captured.clone();
+        repeated.count = 2;
+        repeated.last_seen = Some(captured.timestamp + Duration::from_secs(1));
+        let late = signal(&start, 7, true);
         let mut requests = Vec::new();
         let outcome = run_and_watch(
             params(),
             RunAndWatchOptions {
                 wait_ms: 0,
+                max_signals: 2,
                 wait_until_exit: true,
-                ..Default::default()
             },
             |request| {
                 let step = requests.len();
@@ -599,10 +604,26 @@ fn exit_during_final_drain_is_reported_without_restarting() {
                         bucket(&start, 4, 5, vec![signal(&start, 5, false)])
                     }
                     (IpcRequest::BucketWait(p), 3) if p.cursor == 5 && p.timeout_ms == Some(0) => {
-                        bucket(&start, 5, 6, vec![signal(&start, 6, true)])
+                        bucket(&start, 5, 6, vec![captured.clone()])
                     }
                     (IpcRequest::CommandStatus(p), 4) if p.job_id == start.job_id => {
                         status(&start, JobState::Exited)
+                    }
+                    (IpcRequest::BucketWait(p), 5)
+                        if p.bucket_id == start.bucket_id
+                            && p.cursor == 6
+                            && p.timeout_ms == Some(0)
+                            && p.limit == Some(1) =>
+                    {
+                        bucket(&start, 6, 7, vec![late.clone()])
+                    }
+                    (IpcRequest::BucketWait(p), 6)
+                        if p.bucket_id == start.bucket_id
+                            && p.cursor == 5
+                            && p.timeout_ms == Some(0)
+                            && p.limit == Some(1) =>
+                    {
+                        bucket(&start, 5, 6, vec![repeated.clone()])
                     }
                     _ => panic!("unexpected request at step {step}: {request:?}"),
                 };
@@ -623,11 +644,21 @@ fn exit_during_final_drain_is_reported_without_restarting() {
         );
         assert_eq!(outcome.start.job_id, start.job_id);
         assert_eq!(outcome.start.bucket_id, start.bucket_id);
-        assert_eq!(outcome.cursor, 6);
-        assert_eq!(outcome.signals.len(), 1);
         assert_eq!(final_status.state, JobState::Exited);
         assert_eq!(final_status.exit_code, Some(0));
         assert!(outcome.complete);
+        assert_eq!(
+            outcome.signals.len(),
+            2,
+            "completed watch omitted the late match"
+        );
+        assert_eq!(outcome.cursor, 7);
+        assert_eq!(outcome.signals[0].event_id, captured.event_id);
+        assert_eq!(outcome.signals[0].count, 2);
+        assert_eq!(outcome.signals[0].last_seen, repeated.last_seen);
+        assert_eq!(outcome.signals[1].event_id, late.event_id);
+        assert_eq!(requests.len(), 7);
+        assert!(outcome.signals_capped);
         assert!(!outcome.wait_exhausted);
         assert!(!outcome.degraded);
         assert_eq!(reads, 2);
@@ -674,6 +705,137 @@ fn final_status_failure_preserves_captured_signals_and_cursor() {
         assert!(outcome.wait_exhausted);
         assert!(!outcome.signals_capped);
         assert!(outcome.degraded);
+        assert!(replies.is_empty());
+    });
+}
+
+#[test]
+fn terminal_deadline_drain_respects_cap_and_preserves_partial_failure() {
+    runtime().block_on(async {
+        for max_signals in [2, 3] {
+            let capped = max_signals == 2;
+            let start = started();
+            let first = signal(&start, 5, true);
+            let second = signal(&start, 6, true);
+            let final_reply = if capped {
+                Ok(bucket(&start, 4, 5, vec![first.clone()]))
+            } else {
+                Err(IpcError::new(
+                    IpcErrorCode::JobLost,
+                    "fixture terminal drain lost",
+                ))
+            };
+            let mut replies = VecDeque::from([
+                Ok(IpcResponse::CommandStartCombed(start.clone())),
+                Ok(status(&start, JobState::Running)),
+                Ok(bucket(&start, 4, 5, vec![first.clone()])),
+                Ok(bucket(&start, 5, 6, vec![second.clone()])),
+                Ok(status(&start, JobState::Exited)),
+                final_reply,
+            ]);
+            let mut waits = Vec::new();
+            let outcome = run_and_watch(
+                params(),
+                RunAndWatchOptions {
+                    wait_ms: 0,
+                    max_signals,
+                    wait_until_exit: true,
+                },
+                |request| {
+                    if let IpcRequest::BucketWait(p) = request {
+                        assert_eq!(p.bucket_id, start.bucket_id);
+                        assert_eq!(p.timeout_ms, Some(0));
+                        waits.push((p.cursor, p.limit));
+                    }
+                    std::future::ready(replies.pop_front().expect("no extra calls"))
+                },
+            )
+            .await
+            .unwrap();
+
+            let final_cursor = if capped { 4 } else { 6 };
+            assert_eq!(
+                waits,
+                [
+                    (4, Some(max_signals)),
+                    (5, Some(max_signals - 1)),
+                    (final_cursor, Some(1)),
+                ]
+            );
+            assert_eq!(outcome.start.job_id, start.job_id);
+            assert_eq!(outcome.start.bucket_id, start.bucket_id);
+            assert_eq!(outcome.cursor, 6);
+            assert_eq!(outcome.signals.len(), 2);
+            assert_eq!(outcome.signals[0].event_id, first.event_id);
+            assert_eq!(outcome.signals[1].event_id, second.event_id);
+            let final_status = outcome.status.unwrap();
+            assert_eq!(final_status.state, JobState::Exited);
+            assert_eq!(final_status.exit_code, Some(0));
+            assert_eq!(outcome.complete, capped);
+            assert_eq!(outcome.wait_exhausted, !capped);
+            assert_eq!(outcome.signals_capped, capped);
+            assert_eq!(outcome.degraded, !capped);
+            assert_eq!(
+                outcome.error.map(|error| error.code),
+                (!capped).then_some(IpcErrorCode::JobLost)
+            );
+            assert!(replies.is_empty());
+        }
+    });
+}
+
+#[test]
+fn terminal_deadline_drain_rereads_from_before_an_empty_heartbeat() {
+    runtime().block_on(async {
+        let start = started();
+        let late = signal(&start, 6, true);
+        let mut replies = VecDeque::from([
+            IpcResponse::CommandStartCombed(start.clone()),
+            status(&start, JobState::Running),
+            bucket(&start, 4, 5, vec![signal(&start, 5, false)]),
+            bucket(&start, 5, 6, vec![]),
+            status(&start, JobState::Exited),
+        ]);
+        let mut waits = Vec::new();
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 0,
+                ..Default::default()
+            },
+            |request| {
+                if let IpcRequest::BucketWait(p) = &request {
+                    assert_eq!(p.bucket_id, start.bucket_id);
+                    assert_eq!(p.timeout_ms, Some(0));
+                    waits.push(p.cursor);
+                }
+                let response = replies.pop_front().unwrap_or_else(|| {
+                    let IpcRequest::BucketWait(p) = request else {
+                        panic!("expected terminal drain");
+                    };
+                    assert_eq!(waits.len(), 3);
+                    let events = (p.cursor < late.seq)
+                        .then(|| late.clone())
+                        .into_iter()
+                        .collect();
+                    bucket(&start, p.cursor, late.seq, events)
+                });
+                std::future::ready(Ok(response))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(outcome.complete);
+        assert_eq!(
+            outcome.signals.len(),
+            1,
+            "completed watch skipped the match behind the heartbeat"
+        );
+        assert_eq!(outcome.signals[0].event_id, late.event_id);
+        assert_eq!(outcome.cursor, 6);
+        assert_eq!(waits, [4, 5, 5]);
+        assert!(!outcome.degraded);
         assert!(replies.is_empty());
     });
 }

@@ -119,67 +119,54 @@ where
     };
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     // Always obtain a real status first, even for a zero wait budget.
-    let refresh_count = loop {
-        let status = match read_status(outcome.start.job_id, &mut call).await {
-            Ok(status) => status,
-            Err(error) => {
-                outcome.error = Some(error);
-                break 0;
+    let observation = async {
+        loop {
+            let status = read_status(outcome.start.job_id, &mut call).await?;
+            let is_terminal = terminal(status.state);
+            outcome.status = Some(status);
+            let remaining = u64::try_from(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            let slice = if is_terminal {
+                0
+            } else {
+                remaining.min(MAX_WAIT_SLICE_MS)
+            };
+            let captured =
+                collect_wait(&mut outcome, &mut cursor, max_signals, slice, &mut call).await?;
+            if is_terminal || (!options.wait_until_exit && outcome.signals.len() >= max_signals) {
+                break Ok(captured);
             }
-        };
-        let terminal = terminal(status.state);
-        outcome.status = Some(status);
-        let remaining = u64::try_from(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
-        let slice = if terminal {
-            0
-        } else {
-            remaining.min(MAX_WAIT_SLICE_MS)
-        };
-        let captured = outcome.signals.len();
-        let limit = max_signals.saturating_sub(captured).max(1);
-        let request = wait_request(outcome.start.bucket_id, cursor, limit, slice);
-        if let Err(error) =
-            collect_wait(call(request).await, &mut outcome, &mut cursor, max_signals)
-        {
-            outcome.error = Some(error);
-            break 0;
-        }
-        if terminal || (!options.wait_until_exit && outcome.signals.len() >= max_signals) {
-            break captured;
-        }
-        if Instant::now() >= deadline {
-            // One final nonblocking drain preserves events arriving at the deadline.
-            let captured = outcome.signals.len();
-            let limit = max_signals.saturating_sub(captured).max(1);
-            let request = wait_request(outcome.start.bucket_id, cursor, limit, 0);
-            if let Err(error) =
-                collect_wait(call(request).await, &mut outcome, &mut cursor, max_signals)
-            {
-                outcome.error = Some(error);
-                break 0;
+            if Instant::now() >= deadline {
+                let captured =
+                    collect_wait(&mut outcome, &mut cursor, max_signals, 0, &mut call).await?;
+                let status = read_status(outcome.start.job_id, &mut call).await?;
+                let is_terminal = terminal(status.state);
+                outcome.status = Some(status);
+                break if is_terminal && outcome.signals.len() < max_signals {
+                    collect_wait(&mut outcome, &mut cursor, max_signals, 0, &mut call).await
+                } else {
+                    Ok(captured)
+                };
             }
-            match read_status(outcome.start.job_id, &mut call).await {
-                Ok(status) => outcome.status = Some(status),
-                Err(error) => {
-                    outcome.error = Some(error);
-                    break 0;
-                }
-            }
-            break captured;
         }
-    };
-    refresh_repeats(
-        outcome.start.bucket_id,
-        &mut outcome.signals[..refresh_count],
-        deadline,
-        &mut call,
-    )
+    }
     .await;
+    match observation {
+        Ok(refresh_count) => {
+            refresh_repeats(
+                outcome.start.bucket_id,
+                &mut outcome.signals[..refresh_count],
+                deadline,
+                &mut call,
+            )
+            .await;
+        }
+        Err(error) => outcome.error = Some(error),
+    }
     outcome.degraded = outcome.error.is_some();
     outcome.complete = !outcome.degraded
         && outcome
@@ -237,16 +224,31 @@ const fn wait_request(
     })
 }
 
-fn collect_wait(
-    response: Result<IpcResponse, IpcError>,
+async fn collect_wait<F, Fut>(
     outcome: &mut RunAndWatchOutcome,
     observation_cursor: &mut u64,
     max_signals: usize,
-) -> Result<(), IpcError> {
-    let IpcResponse::BucketWait(response) = response? else {
+    timeout_ms: u64,
+    call: &mut F,
+) -> Result<usize, IpcError>
+where
+    F: FnMut(IpcRequest) -> Fut,
+    Fut: Future<Output = Result<IpcResponse, IpcError>>,
+{
+    let captured = outcome.signals.len();
+    let remaining = max_signals.saturating_sub(captured);
+    let request = wait_request(
+        outcome.start.bucket_id,
+        *observation_cursor,
+        remaining.max(1),
+        timeout_ms,
+    );
+    let IpcResponse::BucketWait(response) = call(request).await? else {
         return Err(unexpected_response());
     };
-    let remaining = max_signals.saturating_sub(outcome.signals.len());
+    if response.events.is_empty() {
+        return Ok(captured);
+    }
     *observation_cursor = response.next_cursor;
     outcome.signals.extend(
         response
@@ -258,7 +260,7 @@ fn collect_wait(
     if remaining > 0 {
         outcome.cursor = *observation_cursor;
     }
-    Ok(())
+    Ok(captured)
 }
 
 async fn refresh_repeats<F, Fut>(
