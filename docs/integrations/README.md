@@ -24,6 +24,49 @@ Per-provider walk-throughs:
 - [`omp.md`](omp.md) - OMP (oh-my-pi) MCP stdio config
   (`~/.omp/agent/mcp.json`); setup manages its enabled list.
 
+## Run Code Mode without a daemon socket
+
+Use `terminal-commander code stubs --embedded` to see the operations available
+when the CLI runs the execution engine in-process. The embedded surface exposes
+`run_and_watch`, `bucket_wait`, `command_status`, `command_output_tail`, and
+`command_stop`; it excludes `command_start_combed` and `shell_exec`. This mode
+needs permission to start local child processes and write temporary state.
+
+From the project directory on Linux, this example runs a Make test target
+with at most eight matching signals and a twelve-line receipt tail. Use the
+absolute path to your project's test executable if it differs.
+
+```bash
+terminal-commander code run --embedded - <<'PY'
+job = run_and_watch(
+    argv=["/usr/bin/make", "test"],
+    rules=[{"pattern": "(?i)error|failed|fail:"}],
+    wait_until="exit",
+    wait_ms=60000,
+    max_signals=8,
+    receipt_tail_lines=12,
+)
+{"signals": job["signals"], "receipt": job["receipt"]}
+PY
+```
+
+Check both the CLI exit code and the JSON. `status` describes the script and
+`embedded_jobs` describes the children; treat a child as successful only when
+its `outcome` is `passed`. The script can succeed and return CLI exit 0 while a
+child fails. After signal handlers are registered, SIGINT returns CLI exit 130
+and SIGTERM returns 143 with top-level `status: "interrupted"`; a wall deadline
+returns 124 with `error.kind: "timeout"`.
+
+Child working directories stay within the invocation's workspace. TC starts
+children with an empty environment and rejects requests for extra variables
+or named environments. The host still controls filesystem and network access.
+Follow an unfinished job within the same script. At the end of the invocation
+TC drains live jobs in its tracked process groups. The result reports
+`handles_live_after_return: false` when cleanup is verified and `null` when it
+cannot verify cleanup. A wait can report that a child was still running without
+ever observing an exit code. SIGKILL and forced process termination cannot run
+the cleanup handler.
+
 ## MCP protocol floor
 
 The adapter prefers **2026-07-28** and also accepts legacy `initialize`

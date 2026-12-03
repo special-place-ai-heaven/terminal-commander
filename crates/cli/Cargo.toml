@@ -19,8 +19,10 @@ serde_json = "1.0.154"
 terminal-commander-core.workspace = true
 terminal-commander-codemode.workspace = true
 terminal-commander-ipc.workspace = true
+terminal-commanderd = { path = "../daemon" }
 terminal-commander-supervisor = { path = "../supervisor" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [
@@ -28,6 +30,8 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 
 # Replicate workspace lints so the Windows update-lock helper can use
@@ -50,11 +54,3 @@ doc_overindented_list_items = "allow"
 doc_lazy_continuation = "allow"
 significant_drop_tightening = "allow"
 assert_is_empty = "allow"      # mirrors the workspace table; see root Cargo.toml
-
-# `session reap` integration tests spawn a real `terminal-commanderd`
-# binary via `env!("CARGO_BIN_EXE_terminal-commanderd")`. Cargo only
-# defines that env var for the test crate when the binary's package is
-# in dev-dependencies; this is a tests-only artifact dep (no symbols
-# imported), so the runtime dep arrow stays cli -> supervisor only.
-[dev-dependencies]
-terminal-commanderd = { path = "../daemon" }
