@@ -245,12 +245,19 @@ instead of raw streams.
 observed event. When `max_signals` caps a response, the cursor remains before
 omitted matches so a later `wait` from that cursor recovers every capped signal.
 
-`bucket_wait` must return one of two response shapes:
+`bucket_wait` returns the next resume cursor and any matching events.
+`heartbeat` is true when `events` is empty. Follow `next_cursor` even on
+a timeout or a filtered append. In `wake_mode="match"`, the wait continues
+past filtered appends. Once the job ends and pending events drain,
+`wake_reason="exit"` includes a `job_exit` object with `job_id`, `state`,
+and `exit_code` or `exit_reason` when available.
 
-```text
-{ heartbeat: true,  events: [],         next_cursor: <input> }
-{ heartbeat: false, events: [...non-empty], next_cursor: <max(seq)> }
-```
+Use `subscription_open` with a jobs source and `subscription_pull` to wait on
+several jobs. Inspect terminal source liveness and events such as
+`command_exited`. A late subscriber can see `liveness.state="failed"` with an
+exit code even when `events` is empty. Close the subscription when done. Each
+pull waits up to 8 seconds. In Code Mode, waits also fit within the remaining
+`code_execute` budget of 120 seconds by default, configurable up to 300 seconds.
 
 A response with raw stream text in `events` is invalid: `events` is
 `Vec<SignalEvent>`, and the shapes are pinned by
