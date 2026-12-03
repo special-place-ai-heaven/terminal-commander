@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.3...v0.5.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **codemode:** make waiting for any job discoverable ([4027d3d](https://github.com/special-place-ai-heaven/terminal-commander/commit/4027d3d9b36fde402f47d2c93d68ccbc94135769))
+
 ## [0.5.3](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.2...v0.5.3) (2026-12-02)
 
 
