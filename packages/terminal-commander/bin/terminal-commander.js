@@ -426,6 +426,7 @@ if (isVersionRequest(args)) {
     process.stderr.write(formatResolveError(result) + "\n");
     process.exit(64);
   } else {
+    const embeddedCodeRun = args[0] === "code" && args[1] === "run" && args.includes("--embedded");
     // M7 (decided): this native passthrough runs the local platform binary as
     // the SAME user on the SAME host with inherited stdio — a normal CLI exec.
     // Inheriting the full parent env is intentional and correct here: stripping
@@ -438,7 +439,25 @@ if (isVersionRequest(args)) {
       shell: false,
     });
 
+    let cancellationForwarded = false;
+    const forwardCancellation = (signal) => {
+      if (process.platform !== "win32" && !cancellationForwarded
+        && child.exitCode === null && child.signalCode === null) {
+        cancellationForwarded = true;
+        child.kill(signal);
+      }
+    };
+    const removeSignalHandlers = () => {
+      process.removeListener("SIGTERM", forwardCancellation);
+      process.removeListener("SIGINT", forwardCancellation);
+    };
+    if (embeddedCodeRun) {
+      process.on("SIGTERM", forwardCancellation);
+      process.on("SIGINT", forwardCancellation);
+    }
+
     child.on("exit", (code, signal) => {
+      removeSignalHandlers();
       if (signal) {
         process.kill(process.pid, signal);
       }
@@ -446,6 +465,7 @@ if (isVersionRequest(args)) {
     });
 
     child.on("error", (err) => {
+      removeSignalHandlers();
       process.stderr.write(
         `terminal-commander: failed to spawn ${result.binaryPath}: ${err.code || err.message}\n`,
       );

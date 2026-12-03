@@ -96,6 +96,14 @@ pub enum TcCodeOp {
     SubscriptionSeek,
 }
 
+pub const EMBEDDED_CODE_OPS: &[TcCodeOp] = &[
+    TcCodeOp::RunAndWatch,
+    TcCodeOp::BucketWait,
+    TcCodeOp::CommandStatus,
+    TcCodeOp::CommandOutputTail,
+    TcCodeOp::CommandStop,
+];
+
 /// Metadata for one keyword parameter on a sandbox function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParamSpec {
@@ -2628,19 +2636,45 @@ fn render_full_stub(desc: &CodeOpDescriptor) -> String {
 ///   match and renders their full `TypedDict` definitions + keyword-only `def` stubs.
 #[must_use]
 pub fn render_stubs(query: Option<&str>, limit: Option<usize>) -> String {
+    render_stubs_inner(query, limit, None)
+}
+
+#[must_use]
+pub fn render_stubs_filtered(
+    query: Option<&str>,
+    limit: Option<usize>,
+    allowed: &[TcCodeOp],
+) -> String {
+    render_stubs_inner(query, limit, Some(allowed))
+}
+
+fn render_stubs_inner(
+    query: Option<&str>,
+    limit: Option<usize>,
+    allowed: Option<&[TcCodeOp]>,
+) -> String {
     let trimmed = query.map_or("", str::trim);
+    let count = allowed.map_or(TC_CODE_OPS.len(), <[TcCodeOp]>::len);
     if trimmed.is_empty() {
-        let mut out = String::from(
-            "# Terminal Commander Code Mode -- 60 keyword-only Python functions\n\
-             # Pass query='<topic or fn_name>' to inspect TypedDict return fields.\n",
-        );
+        let mut out = String::from(&format!(
+            "# Terminal Commander Code Mode -- {count} keyword-only Python functions\n# Pass query='<topic or fn_name>' to inspect TypedDict return fields.\n"
+        ));
         for &(domain_key, domain_title) in DOMAIN_ORDER {
+            let mut descriptors = TC_CODE_OPS
+                .iter()
+                .filter(|desc| {
+                    desc.domain == domain_key && allowed.is_none_or(|ops| ops.contains(&desc.op))
+                })
+                .peekable();
+            if allowed.is_some() && descriptors.peek().is_none() {
+                continue;
+            }
             out.push_str("\n## ");
             out.push_str(domain_title);
             out.push_str(" (");
             out.push_str(domain_key);
             out.push_str(")\n");
-            for desc in TC_CODE_OPS.iter().filter(|d| d.domain == domain_key) {
+            for desc in descriptors {
                 out.push_str(&render_signature_line(desc));
                 out.push('\n');
             }
@@ -2656,6 +2690,7 @@ pub fn render_stubs(query: Option<&str>, limit: Option<usize>) -> String {
 
     let mut scored: Vec<(u32, &CodeOpDescriptor)> = TC_CODE_OPS
         .iter()
+        .filter(|desc| allowed.is_none_or(|ops| ops.contains(&desc.op)))
         .filter_map(|desc| {
             let mut score = 0u32;
             let name_lower = desc.name.to_ascii_lowercase();
@@ -2691,12 +2726,21 @@ pub fn render_stubs(query: Option<&str>, limit: Option<usize>) -> String {
         .collect();
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(b.1.name)));
-    let cap = limit.unwrap_or(5).clamp(1, TC_CODE_OPS.len());
+    let cap = limit.unwrap_or(5).clamp(1, count.max(1));
 
     if scored.is_empty() {
-        let names: Vec<&str> = TC_CODE_OPS.iter().map(|d| d.name).collect();
+        let names: Vec<&str> = allowed.map_or_else(
+            || TC_CODE_OPS.iter().map(|desc| desc.name).collect(),
+            |allowed| {
+                TC_CODE_OPS
+                    .iter()
+                    .filter(|desc| allowed.contains(&desc.op))
+                    .map(|desc| desc.name)
+                    .collect()
+            },
+        );
         return format!(
-            "# No Code Mode stub matched {trimmed:?}. Available functions: {}\n# Pass an empty query to list all 60 one-line signatures.\n",
+            "# No Code Mode stub matched {trimmed:?}. Available functions: {}\n# Pass an empty query to list all {count} one-line signatures.\n",
             names.join(", ")
         );
     }

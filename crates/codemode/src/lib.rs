@@ -25,7 +25,8 @@ pub use backend::{
     TcCodeBackend, dispatch_op_async,
 };
 pub use catalog::{
-    CodeOpDescriptor, OpClass, ParamSpec, TC_CODE_OPS, TcCodeOp, render_idioms, render_stubs,
+    CodeOpDescriptor, EMBEDDED_CODE_OPS, OpClass, ParamSpec, TC_CODE_OPS, TcCodeOp, render_idioms,
+    render_stubs, render_stubs_filtered,
 };
 pub use runner::{TcCodeRunner, execute_script, execute_script_async};
 

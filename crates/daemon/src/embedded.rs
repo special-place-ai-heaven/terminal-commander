@@ -10,12 +10,14 @@ use crate::{BootstrapError, DaemonConfig, DaemonState};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
 use terminal_commander_supervisor::identity::PeerIdentity;
 use tokio::sync::RwLock;
+
+const MAX_TRACKED_ARGV_JOBS: usize = 256;
 
 // This facade mirrors the complete typed protocol through the methods table.
 #[allow(clippy::wildcard_imports)]
@@ -70,10 +72,13 @@ struct Inner {
     admission: Arc<RwLock<()>>,
     stopping: AtomicBool,
     closed: AtomicBool,
-    shutdown_report: parking_lot::Mutex<Option<ShutdownReport>>,
+    shutdown_report: parking_lot::Mutex<Option<(ShutdownReport, bool)>>,
     session_reaper: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     data_dir_lock:
         parking_lot::Mutex<Option<terminal_commander_supervisor::proc_lock::ProcessLock>>,
+    argv_jobs: parking_lot::Mutex<std::collections::HashSet<terminal_commander_core::JobId>>,
+    argv_tracking_complete: AtomicBool,
+    argv_started_count: std::sync::atomic::AtomicUsize,
 }
 
 /// A complete policy-checked engine. Clones share one boot, store and lifecycle.
@@ -111,6 +116,58 @@ macro_rules! no_params {
             }
         })*
     };
+}
+
+async fn dispatch_embedded_request(
+    inner: &Arc<Inner>,
+    request: IpcRequest,
+) -> Result<IpcResponse, IpcError> {
+    let envelope = RequestEnvelope {
+        correlation_id: 0,
+        request,
+    };
+    let response =
+        crate::ipc::server::dispatch_envelope(&inner.state, inner.boot, &envelope, &inner.peer)
+            .await;
+    match response.result {
+        IpcResult::Ok { response } => {
+            track_argv_response(inner, &response);
+            ensure_bounded(&response)?;
+            Ok(response)
+        }
+        IpcResult::Err { error } => Err(error),
+    }
+}
+
+fn track_argv_response(inner: &Arc<Inner>, response: &IpcResponse) {
+    match response {
+        IpcResponse::CommandStartCombed(start) => {
+            let mut jobs = inner.argv_jobs.lock();
+            if jobs.contains(&start.job_id) {
+                return;
+            }
+            let _ =
+                inner
+                    .argv_started_count
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        Some(count.saturating_add(1))
+                    });
+            if jobs.len() == MAX_TRACKED_ARGV_JOBS {
+                inner.argv_tracking_complete.store(false, Ordering::Release);
+            } else {
+                jobs.insert(start.job_id);
+            }
+        }
+        IpcResponse::CommandStatus(status)
+            if status.state != terminal_commander_core::JobState::Starting
+                && status.state != terminal_commander_core::JobState::Running
+                && status.process_cleanup
+                    == Some(terminal_commander_core::ProcessCleanup::Complete) =>
+        {
+            inner.argv_jobs.lock().remove(&status.job_id);
+        }
+        _ => {}
+    }
 }
 
 impl EmbeddedEngine {
@@ -177,6 +234,9 @@ impl EmbeddedEngine {
                 shutdown_report: parking_lot::Mutex::new(None),
                 session_reaper: parking_lot::Mutex::new(session_reaper),
                 data_dir_lock: parking_lot::Mutex::new(Some(data_dir_lock)),
+                argv_jobs: parking_lot::Mutex::new(std::collections::HashSet::new()),
+                argv_tracking_complete: AtomicBool::new(true),
+                argv_started_count: AtomicUsize::new(0),
             }),
         })
     }
@@ -187,6 +247,18 @@ impl EmbeddedEngine {
 
     pub fn capabilities(&self) -> Vec<EngineCapability> {
         engine_capabilities(&self.inner.state)
+    }
+
+    pub fn argv_process_cleanup_verified(&self) -> Option<bool> {
+        self.inner
+            .shutdown_report
+            .lock()
+            .as_ref()
+            .map(|(_, verified)| *verified)
+    }
+
+    pub fn argv_started_count(&self) -> usize {
+        self.inner.argv_started_count.load(Ordering::Acquire)
     }
 
     /// Transport-independent service entry point. Hosts may serialize the existing
@@ -219,29 +291,22 @@ impl EmbeddedEngine {
         if inner.stopping.load(Ordering::Acquire) {
             return Err(shutting_down());
         }
-        tokio::spawn(async move {
-            let _permit = permit;
-            let envelope = RequestEnvelope {
-                correlation_id: 0,
-                request,
+        if matches!(&request, IpcRequest::BucketWait(_)) {
+            let result = tokio::select! {
+                biased;
+                result = dispatch_embedded_request(&inner, request) => result,
+                () = inner.state.shutdown_notified() => Err(shutting_down()),
             };
-            let response = crate::ipc::server::dispatch_envelope(
-                &inner.state,
-                inner.boot,
-                &envelope,
-                &inner.peer,
-            )
-            .await;
-            match response.result {
-                IpcResult::Ok { response } => {
-                    ensure_bounded(&response)?;
-                    Ok(response)
-                }
-                IpcResult::Err { error } => Err(error),
-            }
+            drop(permit);
+            return result;
+        }
+        let response = tokio::spawn(async move {
+            let _permit = permit;
+            dispatch_embedded_request(&inner, request).await
         })
         .await
-        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "engine operation task failed"))?
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "engine operation task failed"))??;
+        Ok(response)
     }
 
     pub async fn health(&self) -> Result<EngineHealth, IpcError> {
@@ -294,6 +359,7 @@ impl EmbeddedEngine {
     /// Idempotent. A bounded drain timeout is reported, never a fabricated exit.
     pub async fn shutdown(&self) -> Result<ShutdownReport, IpcError> {
         self.inner.stopping.store(true, Ordering::Release);
+        self.inner.state.trigger_shutdown();
         let engine = self.clone();
         // Once requested, shutdown owns its lifetime even if a caller drops
         // the waiting future (for example when its transport disconnects).
@@ -305,7 +371,7 @@ impl EmbeddedEngine {
     async fn shutdown_inner(&self) -> Result<ShutdownReport, IpcError> {
         let _permit = self.inner.admission.write().await;
         let previous_report = self.inner.shutdown_report.lock().clone();
-        if let Some(report) = previous_report {
+        if let Some((report, _)) = previous_report {
             return Ok(report);
         }
         self.inner.state.trigger_shutdown();
@@ -328,6 +394,18 @@ impl EmbeddedEngine {
         let pty_drained = true;
         let abandoned_jobs = self.inner.state.record_abandoned_jobs();
         let state = Arc::clone(&self.inner.state);
+        let argv_process_cleanup_verified =
+            self.inner.argv_jobs.lock().iter().all(|job_id| {
+                state
+                    .command
+                    .status(*job_id)
+                    .ok()
+                    .or_else(|| state.command.reconstructed_status(*job_id))
+                    .is_some_and(|status| {
+                        status.process_cleanup
+                            == Some(terminal_commander_core::ProcessCleanup::Complete)
+                    })
+            }) && self.inner.argv_tracking_complete.load(Ordering::Acquire);
         tokio::task::spawn_blocking(move || state.store.shutdown())
             .await
             .map_err(|_| IpcError::new(IpcErrorCode::Internal, "store shutdown task failed"))?
@@ -339,7 +417,7 @@ impl EmbeddedEngine {
             abandoned_jobs,
             lifecycle_drained: commands_drained && pty_drained && watches_drained,
         };
-        *self.inner.shutdown_report.lock() = Some(report.clone());
+        *self.inner.shutdown_report.lock() = Some((report.clone(), argv_process_cleanup_verified));
         Ok(report)
     }
 
