@@ -1202,7 +1202,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
             },
         ],
         return_type: "BucketWaitOut",
-        typed_dicts: "class BucketJobExit(TypedDict):\n    job_id: str\n    state: str\n    exit_code: NotRequired[int]\n    exit_reason: NotRequired[str]\n\nclass BucketWaitOut(TypedDict):\n    bucket_id: str\n    cursor_in: int\n    next_cursor: int\n    heartbeat: bool\n    wake_reason: str\n    dropped_count: int\n    events: list[SignalEvent]\n    job_exit: NotRequired[BucketJobExit]",
+        typed_dicts: "from typing import NotRequired\n\nclass BucketJobExit(TypedDict):\n    job_id: str\n    state: str\n    exit_code: NotRequired[int]\n    exit_reason: NotRequired[str]\n\nclass BucketWaitOut(TypedDict):\n    bucket_id: str\n    cursor_in: int\n    next_cursor: int\n    heartbeat: bool\n    wake_reason: str\n    dropped_count: int\n    events: list[SignalEvent]\n    job_exit: NotRequired[BucketJobExit]",
         keywords: &[
             "bucket",
             "wait",
@@ -2701,7 +2701,7 @@ pub fn render_stubs(query: Option<&str>, limit: Option<usize>) -> String {
         );
     }
 
-    let mut out = String::from("from typing import NotRequired, TypedDict\n\n");
+    let mut out = String::from("from typing import TypedDict\n\n");
     for (idx, (_, desc)) in scored.into_iter().take(cap).enumerate() {
         if idx > 0 {
             out.push_str("\n\n");
@@ -2884,5 +2884,16 @@ mod tests {
         ] {
             assert!(idioms.contains(detail), "{detail}");
         }
+    }
+
+    #[test]
+    fn not_required_import_is_local_to_bucket_wait_stub() {
+        let bucket_wait = render_stubs(Some("bucket_wait"), None);
+        assert!(bucket_wait.starts_with("from typing import TypedDict\n\n"));
+        assert!(bucket_wait.contains("from typing import NotRequired\n\nclass BucketJobExit"));
+
+        let subscription_open = render_stubs(Some("subscription_open"), None);
+        assert!(subscription_open.starts_with("from typing import TypedDict\n\n"));
+        assert!(!subscription_open.contains("from typing import NotRequired"));
     }
 }
