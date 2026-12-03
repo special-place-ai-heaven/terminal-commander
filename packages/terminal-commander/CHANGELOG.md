@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.5](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.4...v0.5.5) (2026-12-03)
+
+
+### Features
+
+* **cli:** Add socket-free embedded execution for Code Mode CLI ([#314](https://github.com/special-place-ai-heaven/terminal-commander/issues/314)) ([03a3901](https://github.com/special-place-ai-heaven/terminal-commander/commit/03a3901918e9e4f3ec4a53855f15dfb7cdeff4e8))
+
 ## [0.5.4](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.3...v0.5.4) (2026-12-03)
 
 
