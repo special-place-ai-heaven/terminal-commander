@@ -4383,18 +4383,22 @@ fn collect_rule_signals(
 }
 
 /// Project a [`SignalEvent`] to the compact presentation shape
-/// `{summary, stream, seq, severity}` (TC-E1 / FR-028). This is the set
-/// of load-bearing fields an agent reads in the common case; the id
+/// `{summary, stream, seq, severity}` plus `count` when greater than 1.
+/// These are the load-bearing fields an agent reads in the common case; id
 /// plumbing (`event_id`, `bucket_id`, `source`, `pointer`, ...) that
 /// dominates token cost is dropped. PRESENTATION ONLY: the event store
 /// retains the full record, re-fetchable via `bucket_events_since`.
 fn project_signal_compact(ev: &terminal_commander_core::SignalEvent) -> serde_json::Value {
-    serde_json::json!({
+    let mut signal = serde_json::json!({
         "summary": ev.summary,
         "stream": ev.source.stream,
         "seq": ev.seq,
         "severity": ev.severity,
-    })
+    });
+    if ev.count > 1 {
+        signal["count"] = serde_json::json!(ev.count);
+    }
+    signal
 }
 
 /// Keep presentation separate from the shared typed orchestration.
@@ -5874,7 +5878,7 @@ struct RunAndWatchControls {
     wait_ms: u64,
     /// Clamped max signals to return.
     max_signals: usize,
-    /// Project each signal to `{summary, stream, seq, severity}` (TC-E1).
+    /// Project each signal to `{summary, stream, seq, severity}` plus `count` when greater than 1.
     compact: bool,
     /// Wait until the job is terminal, bounded by `wait_ms` (TC-E2).
     wait_until_exit: bool,
@@ -5943,9 +5947,8 @@ pub struct McpRunAndWatchParams {
     #[schemars(with = "u32")]
     pub receipt_tail_lines: Option<u32>,
     /// Compact projection: when `true`, each returned signal carries
-    /// ONLY `{summary, stream, seq, severity}` -- the load-bearing fields --
-    /// dropping the id plumbing that dominates token cost for the common
-    /// case. Default `false` (full signal records). Presentation-only; the
+    /// `{summary, stream, seq, severity}` plus `count` when greater than 1.
+    /// Default `false` (full signal records). Presentation-only; the
     /// event store is unchanged and the same signals are re-fetchable in full.
     #[serde(default)]
     pub compact: bool,
@@ -6058,9 +6061,9 @@ pub struct McpBucketEventsSinceParams {
     #[serde(default, deserialize_with = "de_opt_usize_lenient")]
     #[schemars(with = "usize")]
     pub limit: Option<usize>,
-    /// When true, each returned signal is projected to the load-bearing field
-    /// set `{summary, stream, seq, severity}` and the payload echoes
-    /// `compact: true`. Presentation only: the full records stay re-fetchable
+    /// When true, each returned signal carries `{summary, stream, seq, severity}`
+    /// plus `count` when greater than 1, and the payload echoes `compact: true`.
+    /// Presentation only: the full records stay re-fetchable
     /// by re-reading the same cursor with `compact` omitted.
     #[serde(default)]
     pub compact: bool,
@@ -6119,9 +6122,9 @@ pub struct McpBucketWaitParams {
     /// timeout.
     #[serde(default)]
     pub wake_mode: Option<String>,
-    /// When true, each returned signal is projected to the load-bearing field
-    /// set `{summary, stream, seq, severity}` and the payload echoes
-    /// `compact: true`. Presentation only: the full records stay re-fetchable
+    /// When true, each returned signal carries `{summary, stream, seq, severity}`
+    /// plus `count` when greater than 1, and the payload echoes `compact: true`.
+    /// Presentation only: the full records stay re-fetchable
     /// by re-reading the same cursor with `compact` omitted.
     #[serde(default)]
     pub compact: bool,

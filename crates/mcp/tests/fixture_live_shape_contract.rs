@@ -438,6 +438,7 @@ async fn fixtures_match_live_tool_responses() {
         failures: Vec::new(),
     };
 
+    check_compact_repeat_counts(&h).await;
     scenario(&mut h, &data).await;
 
     // Coverage is driven by the fixture map: every live tool is covered or
@@ -500,6 +501,68 @@ async fn scenario(h: &mut Harness, data: &Path) {
     status_tools(h).await;
     registry_tools(h).await;
     subscription_tools(h, &bucket).await;
+}
+
+async fn check_compact_repeat_counts(h: &Harness) {
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/C",
+            "echo TC299-repeat&&echo TC299-repeat&&echo TC299-single"
+        ])
+    } else {
+        json!([
+            "printf",
+            "%s\n",
+            "TC299-repeat",
+            "TC299-repeat",
+            "TC299-single"
+        ])
+    };
+    let run = h
+        .call(
+            "run_and_watch",
+            json!({
+                "argv": argv, "compact": true, "wait_ms": 4000, "wait_until": "exit",
+                "rules": [{"pattern": "^TC299-(repeat|single)$", "severity": "info"}]
+            }),
+        )
+        .await;
+    assert_eq!(run["complete"], true);
+    assert_eq!(run["exit_code"], 0);
+    assert_eq!(run["signal_count"], 2);
+    let signals = run["signals"].as_array().expect("signals");
+    let expected = json!([
+        {
+            "summary": "TC299-repeat", "stream": "stdout", "seq": signals[0]["seq"],
+            "severity": "info", "count": 2
+        },
+        {
+            "summary": "TC299-single", "stream": "stdout", "seq": signals[1]["seq"],
+            "severity": "info"
+        }
+    ]);
+    assert_eq!(run["signals"], expected);
+    for tool in ["bucket_events_since", "bucket_wait"] {
+        let mut args = json!({"bucket_id": run["bucket_id"], "cursor": 0, "compact": true});
+        if tool == "bucket_wait" {
+            args["timeout_ms"] = json!(0);
+        }
+        let read = h.call(tool, args).await;
+        let matching: Vec<_> = read["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event["summary"].as_str(),
+                    Some("TC299-repeat" | "TC299-single")
+                )
+            })
+            .cloned()
+            .collect();
+        assert_eq!(json!(matching), expected, "{tool}");
+    }
 }
 
 async fn command_chain(h: &mut Harness) -> String {

@@ -117,12 +117,14 @@ fn zero_budget_starts_once_polls_status_then_drains_and_keeps_identity() {
 fn signal_cap_keeps_observation_cursor_separate_from_resume_cursor() {
     runtime().block_on(async {
         let start = started();
+        let captured = signal(&start, 5, true);
         let mut replies = VecDeque::from([
             Ok(IpcResponse::CommandStartCombed(start.clone())),
             Ok(status(&start, JobState::Running)),
-            Ok(bucket(&start, 4, 5, vec![signal(&start, 5, true)])),
+            Ok(bucket(&start, 4, 5, vec![captured.clone()])),
             Ok(status(&start, JobState::Exited)),
             Ok(bucket(&start, 5, 6, vec![signal(&start, 6, true)])),
+            Ok(bucket(&start, 4, 5, vec![captured])),
         ]);
         let mut cursors = Vec::new();
         let outcome = run_and_watch(
@@ -142,12 +144,206 @@ fn signal_cap_keeps_observation_cursor_separate_from_resume_cursor() {
         )
         .await
         .unwrap();
-        assert_eq!(cursors, [4, 5]);
+        assert_eq!(cursors, [4, 5, 4]);
         assert_eq!(outcome.cursor, 5);
         assert_eq!(outcome.signals.len(), 1);
         assert!(outcome.complete);
         assert!(outcome.signals_capped);
         assert!(!outcome.wait_exhausted);
+    });
+}
+
+#[test]
+fn refreshes_captured_repeat_after_terminal_drain() {
+    runtime().block_on(async {
+        let mut start = started();
+        start.cursor = 0;
+        let mut captured = signal(&start, 2, true);
+        captured.first_seen = Some(captured.timestamp);
+        captured.last_seen = captured.first_seen;
+        let mut repeated = captured.clone();
+        repeated.count = 2;
+        repeated.last_seen = Some(captured.timestamp + Duration::from_secs(1));
+        let final_signal = signal(&start, 3, true);
+        let mut replies = VecDeque::from([
+            Ok(IpcResponse::CommandStartCombed(start.clone())),
+            Ok(status(&start, JobState::Running)),
+            Ok(bucket(&start, 0, 2, vec![captured.clone()])),
+            Ok(status(&start, JobState::Exited)),
+            Ok(bucket(&start, 2, 3, vec![final_signal.clone()])),
+            Ok(bucket(
+                &start,
+                1,
+                3,
+                vec![repeated.clone(), final_signal.clone()],
+            )),
+        ]);
+        let mut waits = Vec::new();
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 1000,
+                max_signals: 2,
+                wait_until_exit: true,
+            },
+            |request| {
+                if let IpcRequest::BucketWait(p) = request {
+                    assert_eq!(p.bucket_id, start.bucket_id);
+                    waits.push((p.cursor, p.timeout_ms));
+                }
+                std::future::ready(replies.pop_front().expect("no extra calls"))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.signals[0].count, 2);
+        assert_eq!(outcome.signals[0].last_seen, repeated.last_seen);
+        assert_eq!(outcome.signals[0].first_seen, captured.first_seen);
+        assert_eq!(outcome.signals[0].event_id, captured.event_id);
+        assert_eq!(outcome.signals[1].event_id, final_signal.event_id);
+        assert_eq!(outcome.signals.len(), 2);
+        assert_eq!(outcome.cursor, 3);
+        assert!(outcome.complete);
+        assert!(outcome.signals_capped);
+        assert!(!outcome.degraded);
+        assert_eq!(waits.len(), 3);
+        assert_eq!(waits[1..], [(2, Some(0)), (1, Some(0))]);
+        assert!(replies.is_empty());
+    });
+}
+
+#[test]
+fn refresh_skips_sparse_gaps_and_keeps_captures_after_eviction_and_read_error() {
+    runtime().block_on(async {
+        let start = started();
+        let evicted = signal(&start, 5, true);
+        let mut replacement = signal(&start, 5, true);
+        replacement.count = 7;
+        let captured = signal(&start, 1001, true);
+        let mut latest = captured.clone();
+        latest.count = 2;
+        latest.last_seen = Some(captured.timestamp + Duration::from_secs(1));
+        let unchanged = signal(&start, 2000, true);
+        let mut replies = VecDeque::from([
+            Ok(IpcResponse::CommandStartCombed(start.clone())),
+            Ok(status(&start, JobState::Running)),
+            Ok(bucket(&start, 4, 5, vec![evicted.clone()])),
+            Ok(status(&start, JobState::Running)),
+            Ok(bucket(&start, 5, 1001, vec![captured.clone()])),
+            Ok(status(&start, JobState::Running)),
+            Ok(bucket(&start, 1001, 2000, vec![unchanged.clone()])),
+            Ok(status(&start, JobState::Exited)),
+            Ok(bucket(
+                &start,
+                2000,
+                2001,
+                vec![signal(&start, 2001, false)],
+            )),
+            Ok(bucket(&start, 4, 5, vec![replacement])),
+            Ok(bucket(&start, 1000, 1001, vec![latest.clone()])),
+            Err(IpcError::new(
+                IpcErrorCode::Internal,
+                "fixture refresh failure",
+            )),
+        ]);
+        let mut waits = Vec::new();
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 1000,
+                max_signals: 3,
+                wait_until_exit: true,
+            },
+            |request| {
+                if let IpcRequest::BucketWait(p) = request {
+                    waits.push((p.cursor, p.limit, p.timeout_ms));
+                }
+                std::future::ready(replies.pop_front().expect("no extra calls"))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            waits[4..],
+            [
+                (4, Some(3), Some(0)),
+                (1000, Some(2), Some(0)),
+                (1999, Some(1), Some(0)),
+            ]
+        );
+        assert_eq!(outcome.signals.len(), 3);
+        assert_eq!(outcome.signals[0].event_id, evicted.event_id);
+        assert_eq!(outcome.signals[0].count, 1);
+        assert_eq!(outcome.signals[1].event_id, captured.event_id);
+        assert_eq!(outcome.signals[1].count, 2);
+        assert_eq!(outcome.signals[1].last_seen, latest.last_seen);
+        assert_eq!(outcome.signals[2].event_id, unchanged.event_id);
+        assert_eq!(outcome.signals[2].count, 1);
+        assert_eq!(outcome.cursor, 2000);
+        assert_eq!(outcome.status.unwrap().exit_code, Some(0));
+        assert!(outcome.complete);
+        assert!(outcome.signals_capped);
+        assert!(!outcome.degraded);
+        assert!(outcome.error.is_none());
+        assert!(replies.is_empty());
+    });
+}
+
+#[test]
+fn refresh_reads_one_page_when_observation_budget_is_exhausted() {
+    runtime().block_on(async {
+        let start = started();
+        let mut repeated = signal(&start, 5, true);
+        let singleton = signal(&start, 9, true);
+        let first = bucket(
+            &start,
+            4,
+            9,
+            vec![
+                repeated.clone(),
+                signal(&start, 6, false),
+                singleton.clone(),
+            ],
+        );
+        repeated.count = 2;
+        repeated.last_seen = Some(repeated.timestamp + Duration::from_secs(1));
+        let mut replies = VecDeque::from([
+            Ok(IpcResponse::CommandStartCombed(start.clone())),
+            Ok(status(&start, JobState::Running)),
+            Ok(first),
+            Ok(bucket(&start, 9, 9, vec![])),
+            Ok(bucket(
+                &start,
+                4,
+                6,
+                vec![repeated.clone(), signal(&start, 6, false)],
+            )),
+        ]);
+        let outcome = run_and_watch(
+            params(),
+            RunAndWatchOptions {
+                wait_ms: 0,
+                ..Default::default()
+            },
+            |_| std::future::ready(replies.pop_front().expect("only one refresh page")),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.signals.len(), 2);
+        assert_eq!(outcome.signals[0].event_id, repeated.event_id);
+        assert_eq!(outcome.signals[0].count, 2);
+        assert_eq!(outcome.signals[0].last_seen, repeated.last_seen);
+        assert_eq!(outcome.signals[1].event_id, singleton.event_id);
+        assert_eq!(outcome.signals[1].count, 1);
+        assert_eq!(outcome.cursor, 9);
+        assert_eq!(outcome.status.unwrap().state, JobState::Running);
+        assert!(!outcome.complete);
+        assert!(outcome.wait_exhausted);
+        assert!(!outcome.degraded);
+        assert!(replies.is_empty());
     });
 }
 

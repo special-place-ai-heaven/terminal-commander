@@ -817,11 +817,11 @@ impl AsyncIpcCaller for FakeAsyncIpc {
                         bucket_id: self.bucket_id,
                         probe_id: self.probe_id,
                         state: JobState::Exited,
-                        frames_total: 2,
+                        frames_total: 3,
                         frames_stdout: 0,
-                        frames_stderr: 2,
+                        frames_stderr: 3,
                         bytes_total: 48,
-                        events_emitted: 1,
+                        events_emitted: 2,
                         frames_suppressed: 0,
                         frames_suppressed_progress: 0,
                         frames_suppressed_dedupe: 0,
@@ -849,7 +849,7 @@ impl AsyncIpcCaller for FakeAsyncIpc {
                 IpcRequest::BucketWait(p) => {
                     self.last_wait_timeout_ms
                         .store(p.timeout_ms.unwrap_or(0), Ordering::Relaxed);
-                    let ev: SignalEvent = serde_json::from_value(json!({
+                    let repeated: SignalEvent = serde_json::from_value(json!({
                         "event_id": self.event_id,
                         "bucket_id": self.bucket_id,
                         "seq": 1,
@@ -857,6 +857,9 @@ impl AsyncIpcCaller for FakeAsyncIpc {
                         "severity": "high",
                         "kind": "compile_error",
                         "summary": "error[E0425]: cannot find value",
+                        "count": 2,
+                        "first_seen": "1970-01-01T00:00:00Z",
+                        "last_seen": "1970-01-01T00:00:01Z",
                         "rule": {
                             "id": RuleId::new(),
                             "version": 1,
@@ -876,16 +879,28 @@ impl AsyncIpcCaller for FakeAsyncIpc {
                         }
                     }))
                     .expect("valid SignalEvent JSON");
+                    let singleton = SignalEvent {
+                        event_id: EventId::new(),
+                        seq: 2,
+                        summary: "error[E0425]: second value".to_owned(),
+                        count: 1,
+                        last_seen: repeated.first_seen,
+                        ..repeated.clone()
+                    };
+                    let events: Vec<_> = [repeated, singleton]
+                        .into_iter()
+                        .filter(|event| event.seq > p.cursor)
+                        .collect();
                     Ok(IpcResponse::BucketWait(BucketWaitResponse {
                         bucket_id: self.bucket_id,
                         cursor_in: p.cursor,
-                        next_cursor: 1,
-                        heartbeat: false,
+                        next_cursor: events.last().map_or(p.cursor, |event| event.seq),
+                        heartbeat: events.is_empty(),
                         wake_reason: Some(terminal_commander_core::BucketWakeReason::Append),
                         timeout_clamped_to_ms: None,
                         job_exit: None,
                         dropped_count: 0,
-                        events: vec![ev],
+                        events,
                     }))
                 }
                 IpcRequest::EventContext(p) => Ok(IpcResponse::EventContext(
@@ -1020,4 +1035,43 @@ except RuntimeError as exc:
         "expected PolicyDenied in {:?}",
         val["denied"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_responses_preserve_repeat_counts() {
+    let fake = FakeAsyncIpc {
+        job_id: JobId::new(),
+        bucket_id: BucketId::new(),
+        probe_id: ProbeId::new(),
+        event_id: EventId::new(),
+        last_wait_timeout_ms: Arc::new(AtomicU64::new(0)),
+        last_pull_timeout_ms: Arc::new(AtomicU64::new(0)),
+    };
+    let backend = AsyncBridgeBackend::new(tokio::runtime::Handle::current(), fake);
+    let req = ExecuteRequest {
+        code: r#"
+run = run_and_watch(argv=["fixture"], compact=True, wait_until="exit")
+read = bucket_wait(bucket_id=run["bucket_id"], cursor=0, timeout_ms=0, compact=True)
+{"watched": run["signals"], "read": read["events"], "signal_count": run["signal_count"]}
+"#
+        .to_owned(),
+        limits: TcCodeLimits::default(),
+        spill_dir: None,
+    };
+    let out = execute_script_async(req, backend).await.unwrap();
+    assert_eq!(out.status, ExecuteStatus::Ok, "{:?}", out.error);
+    let payload = out.value.expect("value");
+    assert_eq!(payload["signal_count"], 2);
+    let expected = json!([
+        {
+            "summary": "error[E0425]: cannot find value", "stream": "stderr",
+            "seq": 1, "severity": "high", "count": 2
+        },
+        {
+            "summary": "error[E0425]: second value", "stream": "stderr",
+            "seq": 2, "severity": "high"
+        }
+    ]);
+    assert_eq!(payload["watched"], expected);
+    assert_eq!(payload["read"], expected);
 }

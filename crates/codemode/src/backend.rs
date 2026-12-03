@@ -2388,12 +2388,16 @@ async fn drain_recipe_signals<C: AsyncIpcCaller + ?Sized>(
 }
 
 fn project_signal_compact(ev: &SignalEvent) -> Value {
-    json!({
+    let mut signal = json!({
         "summary": ev.summary,
         "stream": ev.source.stream,
         "seq": ev.seq,
         "severity": ev.severity,
-    })
+    });
+    if ev.count > 1 {
+        signal["count"] = json!(ev.count);
+    }
+    signal
 }
 
 fn project_events(events: &[SignalEvent], compact: bool) -> Value {
