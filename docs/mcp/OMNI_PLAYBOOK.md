@@ -117,7 +117,16 @@ meant for one tool does not fire on every command.
 `run_and_watch` is the one-shot workhorse: start, wait (bounded) for
 rule signals + exit, return both. A quiet command (zero matches) returns
 a RECEIPT (exit code, lines suppressed, short tail), never a bare empty
-success. For longer jobs use `command_start_combed` + `bucket_wait`.
+success. To follow one existing job, pass its bucket and cursor to
+`bucket_wait`. After pending signals are delivered, `wake_reason="exit"`
+includes the terminal `job_exit` payload.
+
+To wait until any of several jobs exits, call `subscription_open` with
+`sources={"kind": "jobs", "jobs": job_ids}`, then `subscription_pull`. Read
+terminal liveness and events such as `command_exited`, and close the
+subscription when done. One pull waits up to 8 seconds. A `code_execute` call
+has a 120-second default budget and a 300-second ceiling. Keep the existing
+IDs across timeouts.
 
 ## 2. Pipelines and one-liners: decompose first
 

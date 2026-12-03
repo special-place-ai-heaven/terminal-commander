@@ -1142,7 +1142,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
                 py_type: "str",
                 required: true,
                 default_repr: "",
-                doc: "Opaque bucket_id (bkt_<32hex>). NOT job_id.",
+                doc: "Opaque bucket_id (bkt_<32hex>). NOT job_id; for any of multiple jobs use subscription_open then subscription_pull and close the subscription.",
             },
             ParamSpec {
                 name: "cursor",
@@ -1184,7 +1184,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
                 py_type: "int | None",
                 required: false,
                 default_repr: "None",
-                doc: "Wait timeout in ms (clamped to remaining script wall time). NOT wait_ms.",
+                doc: "Wait timeout in ms (clamped to remaining code_execute wall budget: 120000 ms default, 300000 ms maximum). NOT wait_ms.",
             },
             ParamSpec {
                 name: "wake_mode",
@@ -1202,7 +1202,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
             },
         ],
         return_type: "BucketWaitOut",
-        typed_dicts: "class BucketWaitOut(TypedDict):\n    bucket_id: str\n    cursor_in: int\n    next_cursor: int\n    heartbeat: bool\n    wake_reason: str\n    dropped_count: int\n    events: list[SignalEvent]",
+        typed_dicts: "from typing import NotRequired\n\nclass BucketJobExit(TypedDict):\n    job_id: str\n    state: str\n    exit_code: NotRequired[int]\n    exit_reason: NotRequired[str]\n\nclass BucketWaitOut(TypedDict):\n    bucket_id: str\n    cursor_in: int\n    next_cursor: int\n    heartbeat: bool\n    wake_reason: str\n    dropped_count: int\n    events: list[SignalEvent]\n    job_exit: NotRequired[BucketJobExit]",
         keywords: &[
             "bucket",
             "wait",
@@ -2441,6 +2441,8 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
             "multiplex",
             "subscribe",
             "predicate",
+            "any",
+            "exits",
         ],
     },
     CodeOpDescriptor {
@@ -2455,7 +2457,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
                 py_type: "str",
                 required: true,
                 default_repr: "",
-                doc: "Opaque sub_id from subscription_open().",
+                doc: "Opaque sub_id from subscription_open(); read pull.get('liveness', []) because empty deltas omit it, then row['liveness']['state'] and row['liveness'].get('code') when available.",
             },
             ParamSpec {
                 name: "max",
@@ -2469,7 +2471,7 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
                 py_type: "int | None",
                 required: false,
                 default_repr: "None",
-                doc: "Blocking timeout in ms (default 5000, cap 8000; clamped to remaining script wall time).",
+                doc: "Blocking timeout in ms (default 5000, cap 8000; clamped to remaining code_execute wall budget: 120000 ms default, 300000 ms maximum).",
             },
         ],
         return_type: "SubscriptionPullOut",
@@ -2481,6 +2483,8 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
             "multiplex",
             "stream",
             "wait",
+            "any",
+            "exits",
         ],
     },
     CodeOpDescriptor {
@@ -2720,6 +2724,14 @@ pub fn render_idioms() -> String {
         fn_list.push('\n');
     }
 
+    let wait_guide = r#"## Waiting for job completion
+- One job: use `bucket_wait(bucket_id=..., cursor=..., wake_mode="match")`; after pending events drain, an exit wake includes `job_exit` with `job_id` and `state`, plus `exit_code` or `exit_reason` when available.
+- Any of multiple jobs: open `subscription_open(sources={"kind": "jobs", "jobs": [...]})`, then assign `pull = subscription_pull(sub_id=...)` and inspect `[row["liveness"]["state"] for row in pull.get("liveness", [])]`; read nested `liveness.code` when available. Close it with `subscription_close`.
+- Filter one bucket with `bucket_wait`'s `kind_filter`/`severity_min`; filter a multiplexed wait with `subscription_open`'s `kind`/`severity_min`. Successful jobs also emit a `command_exited` event; use job liveness or `job_exit` for terminal outcomes.
+- `subscription_pull` waits 5s by default and 8s maximum. `bucket_wait` is capped by `policy_status`'s `bucket_wait_max_ms`; either wait is clamped to the remaining `code_execute` wall budget (120s default, 300s maximum).
+
+"#;
+
     format!(
         "# Terminal Commander Code Mode Idioms (Pure-Rust Monty Python 3.14 Subset)\n\
 \n\
@@ -2794,8 +2806,94 @@ for rule_def in drafts[\"proposed_rules\"][:2]:\n\
 verified\n\
 ```\n\
 \n\
-## Registered functions ({count})\n\
+{wait_guide}## Registered functions ({count})\n\
 {fn_list}",
         count = TC_CODE_OPS.len(),
+        wait_guide = wait_guide,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_stubs;
+
+    fn stub_names(stubs: &str) -> Vec<&str> {
+        stubs
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("def ")
+                    .and_then(|signature| signature.split_once('(').map(|(name, _)| name))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn natural_job_wait_queries_find_subscription_fan_in() {
+        for query in [
+            "wait for any of multiple jobs",
+            "wait for job exit any terminal state",
+            "wait until any of these jobs exits",
+        ] {
+            let stubs = render_stubs(Some(query), None);
+            let names = stub_names(&stubs);
+            let open = names
+                .iter()
+                .position(|name| *name == "subscription_open")
+                .expect(query);
+            let pull = names
+                .iter()
+                .position(|name| *name == "subscription_pull")
+                .expect(query);
+            if query == "wait for any of multiple jobs" {
+                for unrelated in ["pty_command_list", "runtime_state"] {
+                    if let Some(unrelated) = names.iter().position(|name| *name == unrelated) {
+                        assert!(open < unrelated && pull < unrelated, "{query}: {names:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_subscription_queries_remain_specific() {
+        for (query, expected) in [
+            ("subscription_open", "subscription_open"),
+            ("subscription_pull", "subscription_pull"),
+        ] {
+            let stubs = render_stubs(Some(query), None);
+            let names = stub_names(&stubs);
+            assert_eq!(names, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn wait_guidance_exposes_exit_shape_and_fan_in() {
+        let stubs = render_stubs(Some("bucket_wait"), None);
+        assert!(stubs.contains("job_exit: NotRequired[BucketJobExit]"));
+
+        let idioms = super::render_idioms();
+        for detail in [
+            "subscription_open(sources={\"kind\": \"jobs\", \"jobs\": [...]})",
+            "subscription_pull",
+            "pull.get(\"liveness\", [])",
+            "liveness",
+            "subscription_close",
+            "command_exited",
+            "bucket_wait_max_ms",
+            "120s default, 300s maximum",
+        ] {
+            assert!(idioms.contains(detail), "{detail}");
+        }
+    }
+
+    #[test]
+    fn not_required_import_is_local_to_bucket_wait_stub() {
+        let bucket_wait = render_stubs(Some("bucket_wait"), None);
+        assert!(bucket_wait.starts_with("from typing import TypedDict\n\n"));
+        assert!(bucket_wait.contains("from typing import NotRequired\n\nclass BucketJobExit"));
+
+        let subscription_open = render_stubs(Some("subscription_open"), None);
+        assert!(subscription_open.starts_with("from typing import TypedDict\n\n"));
+        assert!(!subscription_open.contains("from typing import NotRequired"));
+    }
 }
