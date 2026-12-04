@@ -63,6 +63,18 @@ Unattended update with no flag keeps the configured surface. The command
 prints the installed version and reminds you to restart agent sessions, whose
 adapters the update stops.
 
+If only the daemon restarts and the package version stays the same, an
+already-open Code Mode adapter can serve the next call on its existing
+connection. This was verified with v0.5.6 on Windows x64 and Linux x64
+under WSL. A previous job can return a reconstructed status if its exit
+receipt survived. A job whose exit was never recorded returns `JobLost`.
+
+A running v0.5.5 adapter rejects work with `daemon_version_skew` after
+the daemon is replaced by v0.5.6, even when both negotiate the same MCP
+revision. Restart the agent session so it launches the v0.5.6 adapter
+alongside the v0.5.6 daemon. In the same check, the old adapter made zero
+writes and the fresh adapter completed one write.
+
 On Windows, update first runs a native scoped lock preflight. It asks matching
 daemons to exit, then terminates Terminal Commander binaries still running from
 the installed package. If one cannot be stopped, update stops and the installed
