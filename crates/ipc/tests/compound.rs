@@ -638,10 +638,6 @@ fn exit_during_deadline_drain_collects_late_match_and_refreshes_earlier_capture(
             .filter(|r| matches!(r, IpcRequest::CommandStatus(_)))
             .count();
         let final_status = outcome.status.unwrap();
-        eprintln!(
-            "status_reads={reads} state={:?} exit_code={:?} complete={} wait_exhausted={}",
-            final_status.state, final_status.exit_code, outcome.complete, outcome.wait_exhausted
-        );
         assert_eq!(outcome.start.job_id, start.job_id);
         assert_eq!(outcome.start.bucket_id, start.bucket_id);
         assert_eq!(final_status.state, JobState::Exited);
