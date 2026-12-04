@@ -3405,7 +3405,7 @@ pub struct CredentialProvideResponse {
 pub const CREDENTIAL_URL_TTL_MS: u64 = 300_000;
 
 /// What the MCP adapter does with the owner's loopback page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialUrlOp {
     /// Open the page for the job's current prompt (or re-find it).
@@ -3415,6 +3415,9 @@ pub enum CredentialUrlOp {
     /// The client could not show the elicitation: close the page so
     /// `credential_request` falls back to the native prompt.
     Abandon,
+    AbandonIfCurrent {
+        elicitation_id: String,
+    },
     /// The client accepted: the owner has the link. A page nobody opens
     /// soon after falls back to the native prompt by itself.
     Accepted,

@@ -260,7 +260,7 @@ impl CredentialBroker {
         self: &Arc<Self>,
         pty: &Arc<PtyRuntime>,
         job_id: JobId,
-        op: CredentialUrlOp,
+        op: &CredentialUrlOp,
     ) -> Result<CredentialUrlResponse, PtyRuntimeError> {
         let prompt = pty.credential_prompt(job_id).await?;
         let mut resp = CredentialUrlResponse {
@@ -355,6 +355,11 @@ impl CredentialBroker {
                     settle(&ask.outcome, CredentialStatus::NotAwaiting);
                 }
             }
+            CredentialUrlOp::AbandonIfCurrent { elicitation_id } => {
+                if current.is_some_and(|ask| abandon_matching_page(ask, elicitation_id)) {
+                    asked.remove(&job_id);
+                }
+            }
         }
         Ok(resp)
     }
@@ -409,14 +414,23 @@ fn prune(asked: &mut HashMap<JobId, Ask>, pty: &PtyRuntime) {
 }
 
 /// First outcome wins.
-fn settle(outcome: &Outcome, status: CredentialStatus) {
+fn settle(outcome: &Outcome, status: CredentialStatus) -> bool {
     outcome.send_if_modified(|current| {
         let unset = current.is_none();
         if unset {
             *current = Some(status);
         }
         unset
-    });
+    })
+}
+
+fn abandon_matching_page(ask: &Ask, elicitation_id: &str) -> bool {
+    !elicitation_id.is_empty()
+        && ask
+            .page
+            .as_ref()
+            .is_some_and(|page| page.elicitation_id == elicitation_id)
+        && settle(&ask.outcome, CredentialStatus::NotAwaiting)
 }
 
 fn response(job_id: JobId, status: CredentialStatus, endpoint: &str) -> CredentialRequestResponse {

@@ -468,17 +468,20 @@ async fn embedded_owner_challenge_is_headless_serializable_and_prompt_bound() {
     }
     // URL-mode remains callable without daemon IPC; abandoning it returns to
     // the host interaction, not to a native window or an unbound CLI hint.
-    engine
+    let opened = engine
         .credential_url(CredentialUrlParams {
             job_id: started.job_id,
             op: CredentialUrlOp::Open,
         })
         .await
         .unwrap();
+    assert!(opened.fresh);
     engine
         .credential_url(CredentialUrlParams {
             job_id: started.job_id,
-            op: CredentialUrlOp::Abandon,
+            op: CredentialUrlOp::AbandonIfCurrent {
+                elicitation_id: opened.elicitation_id.unwrap(),
+            },
         })
         .await
         .unwrap();
