@@ -75,12 +75,16 @@ fn diagnostic_event(bucket: BucketId, seq: u64) -> SignalEvent {
 
 /// The compact projection the adapter emits (mirrors `project_signal_compact`).
 fn compact_projection(ev: &SignalEvent) -> serde_json::Value {
-    json!({
+    let mut projection = json!({
         "summary": ev.summary,
         "stream": ev.source.stream,
         "seq": ev.seq,
         "severity": ev.severity,
-    })
+    });
+    if ev.count > 1 {
+        projection["count"] = json!(ev.count);
+    }
+    projection
 }
 
 /// One in-scope source's liveness entry (running or exited).
@@ -111,11 +115,14 @@ fn sc004_compact_and_delta_cut_quiet_build_bytes_by_at_least_60_percent() {
         .collect();
 
     // The build's compile diagnostics, full records.
-    let full_events: Vec<SignalEvent> = (0..MATCHES as u64)
+    let mut full_events: Vec<SignalEvent> = (0..MATCHES as u64)
         .map(|i| diagnostic_event(bucket, i + 1))
         .collect();
+    full_events[0].count = 2;
     let compact_events: Vec<serde_json::Value> =
         full_events.iter().map(compact_projection).collect();
+    assert_eq!(compact_events[0]["count"], json!(2));
+    assert!(compact_events[1].get("count").is_none());
 
     // ---- BEFORE (pre-US4): full liveness on EVERY pull + full event records. ----
     // Each idle pull re-sends the full liveness array.
