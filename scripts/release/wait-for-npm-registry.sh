@@ -10,7 +10,7 @@
 # with ETARGET seconds later even though the version existed and a manual
 # re-run a few minutes after passed. Poll instead of guessing a fixed delay.
 #
-# Runs on every verify-* job (Linux, macOS, and Windows via `shell: bash` --
+# Runs on every verify-* job (Linux and Windows via `shell: bash` --
 # GitHub-hosted Windows runners ship Git Bash) so there is one wait
 # implementation, not five copies.
 set -euo pipefail
