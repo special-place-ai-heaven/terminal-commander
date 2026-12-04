@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.7](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.6...v0.5.7) (2026-12-04)
+
+
+### Features
+
+* **subscription:** opt in to wake pulls on job exit ([636182e](https://github.com/special-place-ai-heaven/terminal-commander/commit/636182e30ee2b5fb64519c6607bb2268ef53b9c1))
+
+
+### Bug Fixes
+
+* **mcp:** guard owner-page abandon by elicitation ID ([82ff25d](https://github.com/special-place-ai-heaven/terminal-commander/commit/82ff25d6dd4a779e8bec68564d276c9b9802cd06))
+
 ## [0.5.6](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.5...v0.5.6) (2026-12-04)
 
 
