@@ -3487,15 +3487,19 @@ impl TerminalCommanderMcpServer {
 
     /// `subscription_open` — open a predicate-routed subscription.
     #[tool(
-        description = "Open ONE multiplexed subscription over many sources by PREDICATE (severity_min, kind allowlist, sources: all|{jobs:[..]}|{buckets:[..]}|{probes:[..]}), instead of juggling N (bucket_id, cursor) triples. Returns an opaque sub_id + boot_id (a changed boot_id across opens means the daemon restarted and all subscriptions reset). sources:all auto-joins future matching probes. A late open starts from-now (no ring replay). Then loop subscription_pull on the sub_id."
+        description = "Open ONE multiplexed subscription over many sources by PREDICATE (severity_min, kind allowlist, sources: all|{jobs:[..]}|{buckets:[..]}|{probes:[..]}), instead of juggling N (bucket_id, cursor) triples. Returns an opaque sub_id + boot_id (a changed boot_id across opens means the daemon restarted and all subscriptions reset). sources:all auto-joins future matching probes. A late open starts from-now (no ring replay). Set wake_on_exit=true with sources.kind=jobs (up to 200 IDs) to wake once per selected job with terminal liveness, even with no matching events. Then loop subscription_pull on the sub_id."
     )]
     async fn subscription_open(
         &self,
         Parameters(params): Parameters<McpSubscriptionOpenParams>,
     ) -> Result<CallToolResult, McpError> {
         self.ensure_daemon_available().await?;
+        let wake_on_exit = params.wake_on_exit;
         let predicate = params.into_predicate().map_err(invalid_params)?;
-        let ipc = SubscriptionOpenParams { predicate };
+        let ipc = SubscriptionOpenParams {
+            predicate,
+            wake_on_exit,
+        };
         match self.daemon.call(IpcRequest::SubscriptionOpen(ipc)).await {
             Ok(IpcResponse::SubscriptionOpen(SubscriptionOpenResponse {
                 sub_id,
@@ -7478,6 +7482,8 @@ pub struct McpSubscriptionOpenParams {
     /// route only to probes started with a matching `tag`.
     #[serde(default)]
     pub tag: Option<String>,
+    #[serde(default)]
+    pub wake_on_exit: bool,
 }
 
 impl McpSubscriptionOpenParams {

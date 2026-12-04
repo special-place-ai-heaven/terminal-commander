@@ -18,10 +18,12 @@ use std::time::SystemTime;
 
 use parking_lot::RwLock;
 use terminal_commander_core::BucketId;
-use terminal_commander_ipc::{IpcError, IpcErrorCode, MAX_SUBSCRIPTIONS};
+use terminal_commander_ipc::{
+    IpcError, IpcErrorCode, MAX_BUCKETS_PER_SUBSCRIPTION, MAX_SUBSCRIPTIONS,
+};
 use uuid::Uuid;
 
-use super::model::{Predicate, Subscription};
+use super::model::{Predicate, SourceSel, Subscription};
 
 /// A bounded snapshot row describing one open subscription. Daemon-internal
 /// (the wire `SubscriptionSummary` is Task 9, out of this batch).
@@ -65,6 +67,16 @@ impl SubscriptionRegistry {
         predicate: Predicate,
         initial_offsets: HashMap<BucketId, u64>,
     ) -> Result<Uuid, IpcError> {
+        self.open_with_exit_wake(predicate, initial_offsets, false)
+    }
+
+    pub fn open_with_exit_wake(
+        &self,
+        predicate: Predicate,
+        initial_offsets: HashMap<BucketId, u64>,
+        wake_on_exit: bool,
+    ) -> Result<Uuid, IpcError> {
+        validate_exit_wake(&predicate, wake_on_exit)?;
         let mut guard = self.subs.write();
         if guard.len() >= MAX_SUBSCRIPTIONS {
             return Err(IpcError::new(
@@ -74,7 +86,8 @@ impl SubscriptionRegistry {
                 ),
             ));
         }
-        let sub = Subscription::new(predicate, initial_offsets);
+        let mut sub = Subscription::new(predicate, initial_offsets);
+        sub.delivered_exits = wake_on_exit.then(Default::default);
         let id = sub.sub_id;
         guard.insert(id, sub);
         Ok(id)
@@ -135,6 +148,23 @@ impl SubscriptionRegistry {
         let mut guard = self.subs.write();
         guard.get_mut(&id).map(f).ok_or_else(|| unknown(id))
     }
+}
+
+pub(crate) fn validate_exit_wake(
+    predicate: &Predicate,
+    wake_on_exit: bool,
+) -> Result<(), IpcError> {
+    if wake_on_exit
+        && !matches!(&predicate.sources, SourceSel::Jobs(jobs) if jobs.len() <= MAX_BUCKETS_PER_SUBSCRIPTION)
+    {
+        return Err(IpcError::new(
+            IpcErrorCode::SchemaMismatch,
+            format!(
+                "wake_on_exit requires sources.kind=jobs with at most {MAX_BUCKETS_PER_SUBSCRIPTION} job IDs"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Build the typed `UnknownSubscription` error for a missing `sub_id`.

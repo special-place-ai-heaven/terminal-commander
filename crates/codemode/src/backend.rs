@@ -1974,10 +1974,14 @@ pub async fn dispatch_op_async<C: AsyncIpcCaller + ?Sized>(
         // 56. subscription_open
         TcCodeOp::SubscriptionOpen => {
             let input: SubscriptionOpenInput = decode_op_kwargs(op, kwargs)?;
+            let wake_on_exit = input.wake_on_exit;
             let predicate = input.into_predicate()?;
             match caller
                 .call_ipc(
-                    IpcRequest::SubscriptionOpen(SubscriptionOpenParams { predicate }),
+                    IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                        predicate,
+                        wake_on_exit,
+                    }),
                     None,
                     DEFAULT_RPC_TIMEOUT,
                 )

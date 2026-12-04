@@ -20,7 +20,11 @@
 //! (no real subprocesses) so the ordering is deterministic.
 
 use std::collections::HashMap;
+#[cfg(any(unix, windows))]
+use std::future::Future;
 use std::sync::Arc;
+#[cfg(any(unix, windows))]
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use terminal_commander_core::{
@@ -125,6 +129,169 @@ fn open_all(state: &Arc<DaemonState>, severity_min: Option<Severity>) -> Uuid {
         tag: None,
     };
     state.subscriptions.open(predicate, HashMap::new()).unwrap()
+}
+
+#[cfg(any(unix, windows))]
+fn tracked_job(state: &DaemonState) -> (BucketId, JobId) {
+    let bucket_id = BucketId::new();
+    let probe_id = ProbeId::new();
+    state
+        .buckets
+        .create_bucket(bucket_id, BucketConfig::default())
+        .unwrap();
+    let mut config = terminal_commander_core::JobConfig::new(
+        vec!["test-fixture".to_owned()],
+        bucket_id,
+        probe_id,
+    );
+    config.source_type = terminal_commander_core::SourceType::Terminal;
+    let job_id = state.jobs.start(config);
+    state.jobs.mark_running(job_id);
+    state.sources.record(
+        bucket_id,
+        BucketSource {
+            kind: ProbeKind::Pty,
+            job_id: Some(job_id),
+            probe_id: Some(probe_id),
+            path: None,
+            tag: None,
+        },
+    );
+    (bucket_id, job_id)
+}
+
+#[cfg(any(unix, windows))]
+fn exit_subscription(state: &DaemonState, jobs: Vec<JobId>) -> Uuid {
+    state
+        .subscriptions
+        .open_with_exit_wake(
+            Predicate {
+                severity_min: None,
+                kind: Some(vec!["matching_event".to_owned()]),
+                sources: SourceSel::Jobs(jobs),
+                tag: None,
+            },
+            HashMap::new(),
+            true,
+        )
+        .unwrap()
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn concurrent_opt_in_pulls_claim_one_filtered_exit_and_keep_matching_events() {
+    let data = tempfile::tempdir().unwrap();
+    let state = Arc::new(DaemonState::bootstrap(DaemonConfig::defaults_in(data.path())).unwrap());
+    let (quiet, quiet_job) = tracked_job(&state);
+    let (matching, matching_job) = tracked_job(&state);
+    let (unrelated, unrelated_job) = tracked_job(&state);
+    let sub_id = exit_subscription(&state, vec![quiet_job, matching_job]);
+    let wait = Duration::from_secs(2);
+    {
+        let first = subscription_pull(&state, sub_id, 10, wait, true);
+        let second = subscription_pull(&state, sub_id, 10, wait, false);
+        tokio::pin!(first, second);
+        let mut unrelated_event = state.jobs.finish(unrelated_job, Some(0), None).unwrap();
+        unrelated_event.kind = "matching_event".to_owned();
+        state
+            .router
+            .bucket_append(unrelated, unrelated_event)
+            .unwrap();
+        std::future::poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        let filtered = state.jobs.finish(quiet_job, Some(7), None).unwrap();
+        state.router.bucket_append(quiet, filtered).unwrap();
+        let (first_won, wake) = tokio::time::timeout(Duration::from_millis(600), async {
+            tokio::select! {
+                result = &mut first => (true, result.unwrap()),
+                result = &mut second => (false, result.unwrap()),
+            }
+        })
+        .await
+        .expect("one pull should wake on the quiet failed job");
+        assert!(wake.events.is_empty());
+        assert!(wake.liveness.iter().any(|entry| {
+            entry.job_id == Some(quiet_job)
+                && matches!(entry.liveness, Liveness::Failed { code: Some(7), .. })
+        }));
+        assert!(wake.liveness.iter().any(|entry| {
+            entry.job_id == Some(matching_job) && entry.liveness == Liveness::Running
+        }));
+        let loser = if first_won {
+            second.as_mut()
+        } else {
+            first.as_mut()
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), loser)
+                .await
+                .is_err(),
+            "the same job cannot wake a concurrent pull again"
+        );
+    }
+
+    assert!(
+        state
+            .subscriptions
+            .with_sub(sub_id, |subscription| subscription.offsets.is_empty())
+            .unwrap(),
+        "a no-event wake does not commit event offsets"
+    );
+    let mut event = state.jobs.finish(matching_job, Some(0), None).unwrap();
+    event.kind = "matching_event".to_owned();
+    state.router.bucket_append(matching, event).unwrap();
+    let matched = subscription_pull(&state, sub_id, 10, wait, false)
+        .await
+        .unwrap();
+    assert_eq!(matched.events.len(), 1);
+    assert_eq!(matched.events[0].origin.job_id, Some(matching_job));
+    assert!(matched.liveness.iter().any(|entry| {
+        entry.job_id == Some(matching_job) && entry.liveness == (Liveness::Exited { code: 0 })
+    }));
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            subscription_pull(&state, sub_id, 10, wait, true)
+        )
+        .await
+        .is_err(),
+        "an ordinary event already reported the second exit"
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn terminal_liveness_observed_at_timeout_does_not_rearm_exit_wake() {
+    let data = tempfile::tempdir().unwrap();
+    let state = Arc::new(DaemonState::bootstrap(DaemonConfig::defaults_in(data.path())).unwrap());
+    let (_, job) = tracked_job(&state);
+    let sub_id = exit_subscription(&state, vec![job]);
+    let waiting = subscription_pull(&state, sub_id, 10, Duration::from_millis(200), true);
+    tokio::pin!(waiting);
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    state.jobs.finish(job, Some(0), None).unwrap();
+    let timeout = waiting.await.unwrap();
+    assert!(timeout.events.is_empty());
+    assert_eq!(timeout.liveness.len(), 1);
+    assert_eq!(timeout.liveness[0].liveness, Liveness::Exited { code: 0 });
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            subscription_pull(&state, sub_id, 10, Duration::from_secs(2), false)
+        )
+        .await
+        .is_err(),
+        "a timeout already reported this exit"
+    );
 }
 
 fn rt() -> tokio::runtime::Runtime {

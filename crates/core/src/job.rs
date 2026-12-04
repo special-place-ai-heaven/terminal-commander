@@ -18,6 +18,7 @@ use std::time::Duration;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use tokio::sync::Notify;
 
 use crate::event::{Captures, EventDraft};
 use crate::ids::{BucketId, JobId, ProbeId};
@@ -110,12 +111,17 @@ impl JobRecord {
 #[derive(Debug, Default)]
 pub struct JobManager {
     inner: RwLock<HashMap<JobId, JobRecord>>,
+    terminal_notify: Notify,
 }
 
 impl JobManager {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub const fn terminal_notify(&self) -> &Notify {
+        &self.terminal_notify
     }
 
     /// Start tracking a new job. Returns its JobId.

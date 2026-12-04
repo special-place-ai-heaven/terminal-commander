@@ -419,12 +419,28 @@ fn drain_fair(
 /// Derive per-source liveness for every in-scope bucket (subscriptions §3
 /// step 7 + MUST-ADD #3). Command and PTY sources read their runtime's
 /// authoritative job state; file-watch present -> Running.
-fn liveness_for(state: &Arc<DaemonState>, scope: &Scope) -> Vec<SourceLiveness> {
+fn liveness_for(
+    state: &Arc<DaemonState>,
+    scope: &Scope,
+    wake_on_exit: bool,
+) -> Vec<SourceLiveness> {
     use terminal_commander_ipc::ProbeKind;
     let mut out = Vec::with_capacity(scope.buckets.len());
     for scoped in &scope.buckets {
         let source = &scoped.source;
         let liveness = match source.kind {
+            ProbeKind::Command if wake_on_exit => source
+                .job_id
+                .and_then(|job| state.command.job_record(job))
+                .filter(|record| {
+                    record.config.source_type == terminal_commander_core::SourceType::Process
+                })
+                .map_or(Liveness::Stopped, |record| {
+                    let (code, signal) = record
+                        .exit_info
+                        .map_or((None, None), |exit| (exit.exit_code, exit.signal));
+                    crate::liveness::command_liveness(record.state, code, signal)
+                }),
             ProbeKind::Command => source.job_id.map_or(Liveness::Stopped, |job| {
                 state.command.status(job).map_or(Liveness::Stopped, |s| {
                     crate::liveness::command_liveness(s.state, s.exit_code, s.signal)
@@ -508,9 +524,9 @@ pub async fn pull(
     loop {
         // (1) resolve + (2) snapshot scope. UnknownSubscription if gone.
         let mut scope = scope_snapshot(state, sub_id)?;
-        let predicate = state
-            .subscriptions
-            .with_sub(sub_id, |s| s.predicate.clone())?;
+        let (predicate, wake_on_exit) = state.subscriptions.with_sub(sub_id, |s| {
+            (s.predicate.clone(), s.delivered_exits.is_some())
+        })?;
         // (3) ENROLL: clone each in-scope bucket's Notify, keeping the waiter
         // set and the drain set (`scope.buckets`) in LOCKSTEP. If
         // `bucket_notify` fails for a bucket (only `NotFound`, near-impossible
@@ -536,13 +552,20 @@ pub async fn pull(
                     false
                 }
             });
-        let n = scope.buckets.len();
 
         // N == 0: nothing to enroll/drain. Sleep out the remaining time and
         // return idle + liveness (no ceil(max/0)).
-        if n == 0 {
+        if scope.buckets.is_empty() {
             tokio::time::sleep_until(deadline).await;
-            let liveness = resolve_liveness_delta(state, sub_id, Vec::new(), liveness_delta);
+            let liveness = resolve_liveness(
+                state,
+                sub_id,
+                Vec::new(),
+                liveness_delta,
+                wake_on_exit,
+                false,
+            )
+            .unwrap_or_default();
             mark_pulled(state, sub_id);
             return Ok(PullOutcome::idle(liveness, false, scope.truncated));
         }
@@ -551,6 +574,9 @@ pub async fn pull(
         // waiters BEFORE any read (the load-bearing enroll-before-recheck).
         let mut futs: Vec<Pin<Box<tokio::sync::futures::Notified<'_>>>> =
             notifies.iter().map(|n| Box::pin(n.notified())).collect();
+        if wake_on_exit {
+            futs.push(Box::pin(state.jobs.terminal_notify().notified()));
+        }
         for f in &mut futs {
             f.as_mut().enable();
         }
@@ -558,10 +584,28 @@ pub async fn pull(
         // (4) fast-path recheck (AFTER enroll): scan ALL in-scope offsets.
         let mut offsets = scope.offsets.clone();
         let drained = drain_fair(state, &scope, &mut offsets, &predicate, cap)?;
-        if !drained.events.is_empty() {
-            let liveness = liveness_for(state, &scope);
-            let liveness = resolve_liveness_delta(state, sub_id, liveness, liveness_delta);
-            commit(state, sub_id, &offsets, drained.next_rr);
+        let has_events = !drained.events.is_empty();
+        let ready = has_events || deadline <= tokio::time::Instant::now();
+        if (ready || wake_on_exit)
+            && let Some(liveness) = resolve_liveness(
+                state,
+                sub_id,
+                liveness_for(state, &scope, wake_on_exit),
+                liveness_delta,
+                wake_on_exit,
+                !ready,
+            )
+        {
+            if ready {
+                let next_rr = if has_events {
+                    drained.next_rr
+                } else {
+                    scope.rr_start
+                };
+                commit(state, sub_id, &offsets, next_rr);
+            } else {
+                mark_pulled(state, sub_id);
+            }
             return Ok(PullOutcome {
                 events: drained.events,
                 liveness,
@@ -571,22 +615,19 @@ pub async fn pull(
         }
 
         // (5) slow path: race the enrolled futures against the remaining time.
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            let liveness = liveness_for(state, &scope);
-            let liveness = resolve_liveness_delta(state, sub_id, liveness, liveness_delta);
-            // No new events, but a clamp may have flagged lag.
-            commit(state, sub_id, &offsets, scope.rr_start);
-            mark_pulled(state, sub_id);
-            return Ok(PullOutcome::idle(liveness, drained.lagged, scope.truncated));
-        }
         let any = std::future::poll_fn(|cx| poll_any_notified(&mut futs, cx));
-        if tokio::time::timeout(remaining, any).await.is_err() {
+        if tokio::time::timeout_at(deadline, any).await.is_err() {
             // (6) timeout -> idle + liveness.
-            let liveness = liveness_for(state, &scope);
-            let liveness = resolve_liveness_delta(state, sub_id, liveness, liveness_delta);
+            let liveness = resolve_liveness(
+                state,
+                sub_id,
+                liveness_for(state, &scope, wake_on_exit),
+                liveness_delta,
+                wake_on_exit,
+                false,
+            )
+            .unwrap_or_default();
             commit(state, sub_id, &offsets, scope.rr_start);
-            mark_pulled(state, sub_id);
             return Ok(PullOutcome::idle(liveness, drained.lagged, scope.truncated));
         }
 
@@ -641,34 +682,48 @@ fn mark_pulled(state: &Arc<DaemonState>, sub_id: Uuid) {
 /// write is a single critical section, so a transition observed by this pull is
 /// recorded before the next pull runs — no transition is skippable, and a
 /// delivered transition is not repeated.
-///
-/// If the subscription was closed mid-pull the map cannot be recorded; the full
-/// snapshot is returned rather than hiding liveness.
-fn resolve_liveness_delta(
+fn resolve_liveness(
     state: &Arc<DaemonState>,
     sub_id: Uuid,
-    full: Vec<SourceLiveness>,
+    mut full: Vec<SourceLiveness>,
     delta: bool,
-) -> Vec<SourceLiveness> {
-    if !delta {
-        return full;
+    wake_on_exit: bool,
+    require_exit: bool,
+) -> Option<Vec<SourceLiveness>> {
+    if !delta && !wake_on_exit {
+        return Some(full);
     }
-    state
+    let ready = state
         .subscriptions
         .with_sub_mut(sub_id, |s| {
-            let baseline = s.last_liveness.is_empty();
-            let changed: Vec<SourceLiveness> = full
-                .iter()
-                .filter(|e| baseline || s.last_liveness.get(&e.bucket_id) != Some(&e.liveness))
-                .cloned()
-                .collect();
-            s.last_liveness = full
-                .iter()
-                .map(|e| (e.bucket_id, e.liveness.clone()))
-                .collect();
-            changed
+            let mut observed_exit = false;
+            if let Some(delivered) = &mut s.delivered_exits {
+                for source in &full {
+                    if let Some(job) = source.job_id
+                        && matches!(
+                            source.liveness,
+                            Liveness::Exited { .. } | Liveness::Failed { .. } | Liveness::Cancelled
+                        )
+                    {
+                        observed_exit |= delivered.insert(job);
+                    }
+                }
+            }
+            if require_exit && !observed_exit {
+                return false;
+            }
+            if delta {
+                let snapshot = full
+                    .iter()
+                    .map(|e| (e.bucket_id, e.liveness.clone()))
+                    .collect();
+                let previous = std::mem::replace(&mut s.last_liveness, snapshot);
+                full.retain(|e| previous.get(&e.bucket_id) != Some(&e.liveness));
+            }
+            true
         })
-        .unwrap_or(full)
+        .unwrap_or(!require_exit);
+    ready.then_some(full)
 }
 
 #[cfg(test)]
@@ -729,9 +784,15 @@ mod tests {
                 truncated: false,
             };
 
-            assert_eq!(liveness_for(&state, &scope)[0].liveness, Liveness::Running);
+            assert_eq!(
+                liveness_for(&state, &scope, false)[0].liveness,
+                Liveness::Running
+            );
             state.watch.stop(watch_id).expect("stop file watch");
-            assert_eq!(liveness_for(&state, &scope)[0].liveness, Liveness::Stopped);
+            assert_eq!(
+                liveness_for(&state, &scope, false)[0].liveness,
+                Liveness::Stopped
+            );
 
             drop(state);
             let _ = std::fs::remove_dir_all(data);
@@ -784,11 +845,14 @@ mod tests {
 
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             while tokio::time::Instant::now() < deadline
-                && liveness_for(&state, &scope)[0].liveness == Liveness::Running
+                && liveness_for(&state, &scope, false)[0].liveness == Liveness::Running
             {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            assert_eq!(liveness_for(&state, &scope)[0].liveness, Liveness::Stopped);
+            assert_eq!(
+                liveness_for(&state, &scope, false)[0].liveness,
+                Liveness::Stopped
+            );
 
             drop(state);
             let _ = std::fs::remove_dir_all(data);
@@ -818,7 +882,10 @@ mod tests {
             truncated: false,
         };
 
-        assert_eq!(liveness_for(&state, &scope)[0].liveness, Liveness::Stopped);
+        assert_eq!(
+            liveness_for(&state, &scope, false)[0].liveness,
+            Liveness::Stopped
+        );
 
         drop(state);
         let _ = std::fs::remove_dir_all(data);

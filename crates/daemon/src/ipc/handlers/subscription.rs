@@ -22,6 +22,7 @@ use crate::ipc::protocol::{
 use crate::state::DaemonState;
 use crate::subscriptions::model::{Predicate, SourceSel};
 use crate::subscriptions::pull::{self, PullOutcome};
+use crate::subscriptions::registry::validate_exit_wake;
 use terminal_commander_core::BucketId;
 use uuid::Uuid;
 
@@ -83,9 +84,13 @@ pub(in crate::ipc::server) fn handle_subscription_open(
     params: &SubscriptionOpenParams,
 ) -> Result<IpcResponse, IpcError> {
     let predicate = predicate_from_wire(params.predicate.clone());
+    validate_exit_wake(&predicate, params.wake_on_exit)?;
     let predicate_hash = predicate.normalized_hash();
     let (offsets, matched_sources) = initial_offsets(state, &predicate);
-    let sub_id = state.subscriptions.open(predicate, offsets)?;
+    let sub_id =
+        state
+            .subscriptions
+            .open_with_exit_wake(predicate, offsets, params.wake_on_exit)?;
     Ok(IpcResponse::SubscriptionOpen(SubscriptionOpenResponse {
         sub_id: sub_id.to_string(),
         boot_id: state.boot_id.to_string(),

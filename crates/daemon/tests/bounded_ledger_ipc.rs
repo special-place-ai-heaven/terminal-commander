@@ -276,6 +276,7 @@ fn subscription_list_bounds_and_flags_truncated() {
                 .call(
                     id,
                     IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                        wake_on_exit: false,
                         predicate: SubscriptionPredicate {
                             severity_min: None,
                             kind: None,

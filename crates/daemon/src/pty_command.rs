@@ -1208,6 +1208,7 @@ mod runtime {
                     metrics.frames_total, metrics.events_emitted, metrics.bytes_total
                 )),
             );
+            self.jobs.terminal_notify().notify_waiters();
             Ok((b.bucket_id, metrics))
         }
 

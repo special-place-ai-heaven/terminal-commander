@@ -2440,6 +2440,13 @@ pub const TC_CODE_OPS: &[CodeOpDescriptor] = &[
                 default_repr: "None",
                 doc: "Optional per-bucket tag filter.",
             },
+            ParamSpec {
+                name: "wake_on_exit",
+                py_type: "bool",
+                required: false,
+                default_repr: "False",
+                doc: "Return once per selected job when terminal liveness is first observed, even with no matching events. Requires sources.kind=jobs with at most 200 IDs.",
+            },
         ],
         return_type: "SubscriptionOpenOut",
         typed_dicts: "class SubscriptionOpenOut(TypedDict):\n    sub_id: str\n    boot_id: str\n    predicate_hash: str\n    created_at_ms: int\n    matched_sources: int",

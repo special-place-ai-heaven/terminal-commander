@@ -1887,6 +1887,7 @@ impl CommandRuntime {
             if let Some(b) = waiter_live.write().get_mut(&job_id) {
                 b.completion_committed = true;
             }
+            waiter_jobs.terminal_notify().notify_waiters();
         });
 
         Ok(CommandStartResponse {
@@ -2022,6 +2023,7 @@ impl CommandRuntime {
         if let Some(tx) = handle {
             let _ = tx.send(()); // fire the kill
         }
+        self.jobs.terminal_notify().notify_waiters();
         Ok((bucket_id, metrics))
     }
 

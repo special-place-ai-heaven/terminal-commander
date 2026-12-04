@@ -1747,6 +1747,7 @@ mod tests {
                 limit: None,
             }),
             IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                wake_on_exit: false,
                 predicate: SubscriptionPredicate {
                     severity_min: None,
                     kind: None,
