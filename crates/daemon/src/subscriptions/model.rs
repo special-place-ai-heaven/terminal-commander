@@ -20,7 +20,7 @@
 //! recognize an equivalent predicate and used internally only to share the
 //! routing-EVALUATION across subs — never to share offsets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
 
@@ -216,6 +216,7 @@ pub struct Subscription {
     /// advance, so `liveness_delta` sends a transition in exactly the next
     /// pull. Unused (but always maintained) when the flag is off.
     pub last_liveness: HashMap<BucketId, Liveness>,
+    pub(crate) delivered_exits: Option<HashSet<JobId>>,
 }
 
 impl Subscription {
@@ -234,6 +235,7 @@ impl Subscription {
             rr_start: 0,
             cached_scope: None,
             last_liveness: HashMap::new(),
+            delivered_exits: None,
         }
     }
 }

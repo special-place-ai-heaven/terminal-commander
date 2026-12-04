@@ -16,8 +16,10 @@
 
 #![cfg(unix)]
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use terminal_commander_core::{
@@ -235,6 +237,7 @@ fn ac1_pull_returns_high_sev_events_from_both_noisy_commands_tagged_and_bounded(
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -329,6 +332,7 @@ fn tagged_probe_matched_only_by_matching_tag_predicate() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -433,6 +437,7 @@ fn ac5_idle_pull_returns_empty_events_plus_liveness_not_error() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -470,6 +475,243 @@ fn ac5_idle_pull_returns_empty_events_plus_liveness_not_error() {
 
         handle.shutdown().await;
         cleanup(&data);
+    });
+}
+
+#[test]
+fn opt_in_late_job_termination_wakes_once_with_no_matching_event() {
+    rt().block_on(async {
+        let data = tempfile::tempdir().expect("isolated subscription state");
+        let (state, handle) = build_server(data.path());
+        let client = DaemonClient::new(handle.socket_path().to_path_buf())
+            .with_timeout(Duration::from_secs(5));
+        let IpcResponse::CommandStartCombed(job) = client
+            .call(
+                1,
+                IpcRequest::CommandStartCombed(CommandStartParams {
+                    argv: vec!["true".to_owned()],
+                    rules: Vec::new(),
+                    ..noisy_start_params()
+                }),
+            )
+            .await
+            .expect("start quiet child")
+        else {
+            panic!("expected command start");
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !state
+                .command
+                .status(job.job_id)
+                .is_ok_and(|status| status.state == terminal_commander_core::JobState::Exited)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("quiet child completed");
+        let open = serde_json::from_value(serde_json::json!({
+            "method": "subscription_open",
+            "params": {
+                "predicate": {
+                    "kind": ["never_matches"],
+                    "sources": {"kind": "jobs", "jobs": [job.job_id]},
+                },
+                "wake_on_exit": true,
+            },
+        }))
+        .expect("subscription open wire request");
+        let IpcResponse::SubscriptionOpen(opened) = client.call(2, open).await.expect("open")
+        else {
+            panic!("expected subscription open");
+        };
+        let pull = |liveness_delta| {
+            IpcRequest::SubscriptionPull(SubscriptionPullParams {
+                sub_id: opened.sub_id.clone(),
+                max: None,
+                timeout_ms: Some(1_000),
+                liveness_delta,
+            })
+        };
+        let early =
+            tokio::time::timeout(Duration::from_millis(500), client.call(3, pull(false))).await;
+        let delivered = if let Ok(Ok(IpcResponse::SubscriptionPull(first))) = &early {
+            assert!(first.events.is_empty());
+            assert_eq!(first.liveness.len(), 1);
+            assert_eq!(first.liveness[0].job_id, Some(job.job_id));
+            assert_eq!(
+                first.liveness[0].liveness,
+                terminal_commander_ipc::Liveness::Exited { code: 0 }
+            );
+            let seek = client
+                .call(
+                    4,
+                    IpcRequest::SubscriptionSeek(SubscriptionSeekParams {
+                        sub_id: opened.sub_id.clone(),
+                        bucket_id: job.bucket_id,
+                        seq: 0,
+                    }),
+                )
+                .await
+                .expect("seek");
+            assert!(matches!(seek, IpcResponse::SubscriptionSeek(_)));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), client.call(5, pull(true)))
+                    .await
+                    .is_err(),
+                "terminal wake repeated on another pull"
+            );
+            true
+        } else {
+            false
+        };
+        handle.shutdown().await;
+        assert!(
+            delivered,
+            "filtered pull waited despite the existing terminal job"
+        );
+    });
+}
+
+#[test]
+fn opt_in_request_requires_an_explicit_bounded_jobs_selection() {
+    rt().block_on(async {
+        let data = tempfile::tempdir().expect("isolated subscription state");
+        let (_state, handle) = build_server(data.path());
+        let client = DaemonClient::new(handle.socket_path().to_path_buf());
+        for sources in [
+            SubscriptionSourceSel::All,
+            SubscriptionSourceSel::Probes { probes: Vec::new() },
+            SubscriptionSourceSel::Buckets {
+                buckets: Vec::new(),
+            },
+            SubscriptionSourceSel::Jobs {
+                jobs: (0..=terminal_commander_ipc::MAX_BUCKETS_PER_SUBSCRIPTION)
+                    .map(|_| terminal_commander_core::JobId::new())
+                    .collect(),
+            },
+        ] {
+            let predicate = SubscriptionPredicate {
+                severity_min: None,
+                kind: None,
+                sources,
+                tag: None,
+            };
+            let error = client
+                .call(
+                    1,
+                    IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                        predicate: predicate.clone(),
+                        wake_on_exit: true,
+                    }),
+                )
+                .await
+                .expect_err("invalid exit wake source selection");
+            assert_eq!(error.code, IpcErrorCode::SchemaMismatch);
+            assert!(matches!(
+                client
+                    .call(
+                        2,
+                        IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                            predicate,
+                            wake_on_exit: false,
+                        }),
+                    )
+                    .await,
+                Ok(IpcResponse::SubscriptionOpen(_))
+            ));
+        }
+        handle.shutdown().await;
+    });
+}
+
+#[test]
+fn operator_stops_wake_filtered_pulls_without_notifying_bucket_append() {
+    rt().block_on(async {
+        let data = tempfile::tempdir().expect("isolated subscription state");
+        let (state, handle) = build_server(data.path());
+        let client = DaemonClient::new(handle.socket_path().to_path_buf());
+        for (start, stop) in [
+            ("command_start_combed", "command_stop"),
+            ("pty_command_start", "pty_command_stop"),
+        ] {
+            let request = serde_json::from_value(serde_json::json!({
+                "method": start,
+                "params": {"argv": ["sleep", "20"], "rules": []},
+            }))
+            .expect("start request");
+            let (job, bucket) = match client.call(1, request).await.unwrap() {
+                IpcResponse::CommandStartCombed(started) => (started.job_id, started.bucket_id),
+                IpcResponse::PtyCommandStart(started) => (started.job_id, started.bucket_id),
+                _ => panic!("expected job start"),
+            };
+            let sub_id = state
+                .subscriptions
+                .open_with_exit_wake(
+                    terminal_commanderd::Predicate {
+                        severity_min: None,
+                        kind: Some(vec!["never_matches".to_owned()]),
+                        sources: terminal_commanderd::SourceSel::Jobs(vec![job]),
+                        tag: None,
+                    },
+                    std::collections::HashMap::new(),
+                    true,
+                )
+                .unwrap();
+            let wait = Duration::from_secs(2);
+            let first = terminal_commanderd::subscription_pull(&state, sub_id, 10, wait, true);
+            tokio::pin!(first);
+            std::future::poll_fn(|cx| {
+                assert!(first.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            let appended = state.buckets.bucket_notify(bucket).unwrap();
+            let tail_before_stop = state.buckets.state(bucket).unwrap().tail_seq;
+            let bucket_wait = appended.notified();
+            tokio::pin!(bucket_wait);
+            bucket_wait.as_mut().enable();
+
+            let request = serde_json::from_value(serde_json::json!({
+                "method": stop,
+                "params": {"job_id": job},
+            }))
+            .expect("stop request");
+            assert!(matches!(
+                client.call(2, request).await.unwrap(),
+                IpcResponse::CommandStop(_) | IpcResponse::PtyCommandStop(_)
+            ));
+            let wake = tokio::time::timeout(Duration::from_millis(600), first)
+                .await
+                .expect("operator stop should wake the selected job subscription")
+                .unwrap();
+            assert!(wake.events.is_empty());
+            assert_eq!(wake.liveness.len(), 1);
+            assert_eq!(wake.liveness[0].job_id, Some(job));
+            assert_eq!(
+                wake.liveness[0].liveness,
+                terminal_commander_ipc::Liveness::Cancelled
+            );
+            let quiet = Duration::from_millis(200);
+            let (append, repeated) = tokio::join!(
+                tokio::time::timeout(quiet, bucket_wait),
+                tokio::time::timeout(
+                    quiet,
+                    terminal_commanderd::subscription_pull(&state, sub_id, 10, wait, true)
+                ),
+            );
+            if append.is_ok() {
+                assert!(
+                    state.buckets.state(bucket).unwrap().tail_seq > tail_before_stop,
+                    "the bucket can only wake on a real append"
+                );
+            }
+            assert!(
+                repeated.is_err(),
+                "operator stop must wake the subscription once"
+            );
+        }
+        handle.shutdown().await;
     });
 }
 
@@ -535,6 +777,7 @@ fn seek_within_range_repositions_offset() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -602,6 +845,7 @@ fn seek_into_evicted_territory_clamps_and_sets_lagged() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -726,6 +970,7 @@ fn seek_out_of_scope_bucket_creates_no_dead_state() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,
@@ -823,6 +1068,7 @@ fn ac8_two_opens_same_predicate_get_distinct_ids_and_independent_offsets() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: predicate.clone(),
                 }),
             )
@@ -831,7 +1077,10 @@ fn ac8_two_opens_same_predicate_get_distinct_ids_and_independent_offsets() {
         let open_b = client
             .call(
                 2,
-                IpcRequest::SubscriptionOpen(SubscriptionOpenParams { predicate }),
+                IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    predicate,
+                    wake_on_exit: false,
+                }),
             )
             .await
             .expect("open B");
@@ -958,6 +1207,7 @@ fn subscription_list_reports_true_wall_clock_stamps() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: None,
                         kind: None,
@@ -1081,6 +1331,7 @@ fn pull_delta_seek_resets_baseline_to_full_snapshot() {
             .call(
                 1,
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: SubscriptionPredicate {
                         severity_min: Some(Severity::High),
                         kind: None,

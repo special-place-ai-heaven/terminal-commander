@@ -4029,6 +4029,8 @@ pub struct SubscriptionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubscriptionOpenParams {
     pub predicate: SubscriptionPredicate,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake_on_exit: bool,
 }
 
 /// `subscription_open` response. `boot_id` lets a looping agent detect a
@@ -4708,6 +4710,7 @@ mod tests {
             ),
             (
                 IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                    wake_on_exit: false,
                     predicate: predicate.clone(),
                 }),
                 false,
@@ -4951,7 +4954,11 @@ mod tests {
              events -- it is NOT a replayable read like BucketWait"
         );
         assert!(
-            !IpcRequest::SubscriptionOpen(SubscriptionOpenParams { predicate }).is_idempotent(),
+            !IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                predicate,
+                wake_on_exit: false,
+            })
+            .is_idempotent(),
             "SubscriptionOpen must be non-idempotent: a blind retry mints a second \
              sub_id + registry slot, leaking a slot and risking \
              SubscriptionLimitExceeded"
@@ -5100,6 +5107,7 @@ mod tests {
     #[test]
     fn subscription_open_pair_round_trips_through_request_and_response() {
         let params = SubscriptionOpenParams {
+            wake_on_exit: false,
             predicate: SubscriptionPredicate {
                 severity_min: Some(Severity::High),
                 kind: Some(vec!["error".to_owned(), "panic".to_owned()]),
@@ -5110,8 +5118,29 @@ mod tests {
             },
         };
         let req = IpcRequest::SubscriptionOpen(params);
-        let back: IpcRequest = serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
-        assert!(matches!(back, IpcRequest::SubscriptionOpen(_)));
+        let mut wire = serde_json::to_value(req).unwrap();
+        assert!(wire["params"].get("wake_on_exit").is_none());
+        let back: IpcRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            back,
+            IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                wake_on_exit: false,
+                ..
+            })
+        ));
+        wire["params"]["wake_on_exit"] = serde_json::json!(true);
+        let back: IpcRequest = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            back,
+            IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                wake_on_exit: true,
+                ..
+            })
+        ));
+        assert_eq!(
+            serde_json::to_value(back).unwrap()["params"]["wake_on_exit"],
+            true
+        );
 
         let resp = IpcResponse::SubscriptionOpen(SubscriptionOpenResponse {
             sub_id: "sub-1".to_owned(),

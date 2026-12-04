@@ -619,6 +619,7 @@ async fn files_watches_sifters_buckets_subscriptions_and_registry_share_the_engi
         .unwrap();
     let sub = engine
         .subscription_open(SubscriptionOpenParams {
+            wake_on_exit: false,
             predicate: SubscriptionPredicate {
                 severity_min: None,
                 kind: Some(vec!["embed_marker".into()]),

@@ -1331,6 +1331,8 @@ pub struct SubscriptionOpenInput {
     pub sources: SubscriptionSourceSelInput,
     #[serde(default)]
     pub tag: Option<String>,
+    #[serde(default)]
+    pub wake_on_exit: bool,
 }
 
 impl SubscriptionOpenInput {

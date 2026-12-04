@@ -265,6 +265,13 @@ exit code even when `events` is empty. Close the subscription when done. Each
 pull waits up to 8 seconds. In Code Mode, waits also fit within the remaining
 `code_execute` budget of 120 seconds by default, configurable up to 300 seconds.
 
+Set `wake_on_exit` when opening a selection of up to 200 explicit job IDs
+with `sources.kind="jobs"`. A pull can then return with no matching events
+when it first reports a selected job's terminal liveness. When an event or
+timeout already reported that terminal state, a later pull keeps waiting
+for events or another selected job to finish. Seeking changes event offsets
+without rearming the wake. Event filters and the pull timeout cap still apply.
+
 A response with raw stream text in `events` is invalid: `events` is
 `Vec<SignalEvent>`, and the shapes are pinned by
 `tests/fixtures/contracts/mcp-tools/bucket_wait.v1.json` and

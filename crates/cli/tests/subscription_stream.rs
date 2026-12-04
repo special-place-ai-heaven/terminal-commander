@@ -287,6 +287,7 @@ mod unix_live {
                 .call(
                     1,
                     IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                        wake_on_exit: false,
                         predicate: SubscriptionPredicate {
                             severity_min: Some(Severity::High),
                             kind: None,
@@ -366,6 +367,7 @@ mod unix_live {
                 .call(
                     1,
                     IpcRequest::SubscriptionOpen(SubscriptionOpenParams {
+                        wake_on_exit: false,
                         predicate: SubscriptionPredicate {
                             severity_min: Some(Severity::High),
                             kind: None,
