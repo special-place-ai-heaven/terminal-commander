@@ -1,10 +1,10 @@
 # release-please crates trigger
 # Auto-generated. Forces release-please to attribute crates/** and scripts/release/** changes
 # to packages/terminal-commander. Do not edit by hand.
-fingerprint: 5f8287d3dac30010
-base_tag: v0.5.5
+fingerprint: 623f4f7eae79f56e
+base_tag: v0.5.6
 crate_commits:
-  - 8c3a62b2bd30da0416684175266e72a5d1b37860
-  - 200a8c860b7cde1a023696553180878b603346b6
-  - cac63a463231bf27ea2a8cc315f98414e26f6ed1
-  - 6f87dd630b608a0acbc5e1bf8b95c08cda55b84a
+  - d84c4e1256c9deb65903fb12c4c3f5c3bdd3fc8b
+  - 8bd4418a1cb13e948d66ffc45bcfdfcc9e07389b
+  - d943f89b097d3da206859bf4a1c5928f461c4416
+  - e6104832e559050c241e9e2fefe824b1b6836cba
