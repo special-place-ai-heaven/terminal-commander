@@ -564,7 +564,7 @@ pub(in crate::ipc::server) async fn handle_credential_url(
     }
     match state
         .credentials
-        .url(&state.pty, params.job_id, params.op)
+        .url(&state.pty, params.job_id, &params.op)
         .await
     {
         Ok(r) => Ok(IpcResponse::CredentialUrl(r)),

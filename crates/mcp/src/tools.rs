@@ -3094,7 +3094,12 @@ impl TerminalCommanderMcpServer {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("error");
             let elicitation_id = request_state.filter(|s| !s.is_empty());
-            if let (true, Some(elicitation_id)) = (action == "accept", elicitation_id) {
+            if action == "accept" {
+                let Some(elicitation_id) = elicitation_id else {
+                    eprintln!("{}", elicitation_log_line(job_id, client, "error"));
+                    self.abandon_owner_page(job_id).await;
+                    return OwnerPageStep::Settled(false);
+                };
                 // The id the client sends back must name the daemon's current
                 // page. A stale id (a late retry of an earlier prompt) never
                 // accepts a newer prompt's page: close it and fall back as on
@@ -3132,7 +3137,15 @@ impl TerminalCommanderMcpServer {
                 _ => "error",
             };
             eprintln!("{}", elicitation_log_line(job_id, client, outcome));
-            self.abandon_owner_page(job_id).await;
+            if let Some(elicitation_id) = elicitation_id {
+                let _ = self
+                    .daemon
+                    .call(IpcRequest::CredentialUrl(CredentialUrlParams {
+                        job_id,
+                        op: CredentialUrlOp::AbandonIfCurrent { elicitation_id },
+                    }))
+                    .await;
+            }
             return OwnerPageStep::Settled(false);
         }
         let Some(page) = self.open_owner_page(job_id).await else {
@@ -7115,7 +7128,8 @@ async fn follow_elicitation(
         _ => "error",
     };
     eprintln!("{}", elicitation_log_line(job_id, client, outcome));
-    let op = if outcome == "accepted" {
+    let keep_page = outcome == "accepted";
+    let op = if keep_page {
         // Arms the page's open deadline: unopened, it falls back by itself.
         CredentialUrlOp::Accepted
     } else {
@@ -7127,8 +7141,8 @@ async fn follow_elicitation(
             op,
         }))
         .await;
-    let _ = accepted.send(op == CredentialUrlOp::Accepted);
-    if op != CredentialUrlOp::Accepted {
+    let _ = accepted.send(keep_page);
+    if !keep_page {
         return;
     }
     settle_page(daemon, peer, job_id, elicitation_id).await;

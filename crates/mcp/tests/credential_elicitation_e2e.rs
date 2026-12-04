@@ -17,13 +17,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, CustomNotification,
-    ElicitRequestParams, ElicitResult, ElicitationAction, Implementation,
+    CallToolRequest, CallToolRequestParams, ClientCapabilities, ClientConfig, ClientRequest,
+    CustomNotification, ElicitRequestParams, ElicitResult, ElicitationAction, Implementation,
+    InputRequest, InputResponses, ServerResult,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ClientHandler, ClientServiceExt, ErrorData as McpError, RoleClient, ServiceExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use terminal_commander_ipc::protocol::{
+    CredentialUrlOp, CredentialUrlParams, IpcRequest, IpcResponse,
+};
 use terminal_commander_mcp::daemon_client::McpDaemonClient;
 use terminal_commander_mcp::tools::TerminalCommanderMcpServer;
 use terminal_commanderd::{DaemonConfig, DaemonState, IpcServer, ServerHandle};
@@ -593,6 +597,168 @@ async fn a_client_error_on_the_elicitation_falls_back_in_the_same_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_discover_client_declining_the_elicitation_falls_back_in_the_same_call() {
     untaken_elicitation_falls_back("decline-discover", Reply::Decline, true).await;
+}
+
+async fn discover_owner_page(
+    peer: &rmcp::service::Peer<RoleClient>,
+    job_id: &str,
+) -> (String, String) {
+    let mut params = CallToolRequestParams::new("credential_request");
+    params.arguments = serde_json::json!({"job_id": job_id}).as_object().cloned();
+    let Ok(ServerResult::InputRequiredResult(input)) = peer
+        .send_request(ClientRequest::CallToolRequest(CallToolRequest::new(params)))
+        .await
+    else {
+        panic!("expected an owner-page input request");
+    };
+    let requests = input.input_requests.expect("owner-page input requests");
+    let Some(InputRequest::Elicitation(request)) = requests.get("owner_page") else {
+        panic!("expected owner-page elicitation");
+    };
+    let ElicitRequestParams::UrlElicitationParams { url, .. } = &request.params else {
+        panic!("expected owner-page URL mode");
+    };
+    (
+        input.request_state.expect("owner-page request state"),
+        url.clone(),
+    )
+}
+
+async fn retry_owner_page(
+    peer: &rmcp::service::Peer<RoleClient>,
+    job_id: &str,
+    answer: serde_json::Value,
+    state: Option<String>,
+) -> String {
+    let mut answers = InputResponses::new();
+    answers.insert("owner_page".to_owned(), answer);
+    let mut params = CallToolRequestParams::new("credential_request").with_input_responses(answers);
+    params.arguments = serde_json::json!({"job_id": job_id}).as_object().cloned();
+    params.request_state = state;
+    let Ok(ServerResult::CallToolResult(result)) = peer
+        .send_request(ClientRequest::CallToolRequest(CallToolRequest::new(params)))
+        .await
+    else {
+        panic!("expected credential fallback result");
+    };
+    let text = result
+        .content
+        .iter()
+        .find_map(|content| content.as_text())
+        .expect("credential result text");
+    serde_json::from_str::<serde_json::Value>(&text.text).expect("credential result JSON")["status"]
+        .as_str()
+        .expect("credential result status")
+        .to_owned()
+}
+
+fn refusal_answers() -> [serde_json::Value; 5] {
+    [
+        serde_json::json!({"action": "decline"}),
+        serde_json::json!({"action": "cancel"}),
+        serde_json::json!({"action": "error"}),
+        serde_json::json!({}),
+        serde_json::json!({"action": 42}),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_discover_refusal_leaves_the_replacement_page_live() {
+    let python = python3().expect("python3 fixture");
+    let data = tempfile::tempdir().expect("isolated daemon data");
+    let handle = spawn_daemon(data.path());
+    let owner = OwnerClient {
+        url_mode: true,
+        ..OwnerClient::default()
+    };
+    let (_server, client) = connect_with(&handle, owner, true).await;
+    let job_id = start_prompting_child(&client, python).await;
+    let fixture = McpDaemonClient::new(handle.socket_path().to_path_buf());
+    let parsed_job_id = serde_json::from_value(serde_json::json!(&job_id)).expect("fixture job id");
+    let (original_id, _) = discover_owner_page(&client, &job_id).await;
+    assert!(matches!(
+        fixture
+            .call(IpcRequest::CredentialUrl(CredentialUrlParams {
+                job_id: parsed_job_id,
+                op: CredentialUrlOp::Abandon,
+            }))
+            .await,
+        Ok(IpcResponse::CredentialUrl(_))
+    ));
+    let (replacement_id, replacement_url) = discover_owner_page(&client, &job_id).await;
+    assert!(
+        original_id.ne(&replacement_id),
+        "replacement page reused the original identity"
+    );
+
+    let mut replies = tokio::task::JoinSet::new();
+    for answer in refusal_answers() {
+        for state in [Some(original_id.clone()), None, Some(String::new())] {
+            let peer = client.peer().clone();
+            let job_id = job_id.clone();
+            let answer = answer.clone();
+            replies.spawn(async move { retry_owner_page(&peer, &job_id, answer, state).await });
+        }
+    }
+    let peer = client.peer().clone();
+    let retry_job_id = job_id.clone();
+    replies.spawn(async move {
+        retry_owner_page(
+            &peer,
+            &retry_job_id,
+            serde_json::json!({"action": "cancel"}),
+            Some(original_id),
+        )
+        .await
+    });
+    let mut fallback_pending = true;
+    while let Some(status) = replies.join_next().await {
+        fallback_pending &= status.is_ok_and(|status| status == "pending");
+    }
+    let replacement_survived = !page_is_closed(&replacement_url).await;
+    let _ = call(
+        &client,
+        "pty_command_stop",
+        serde_json::json!({"job_id": job_id}),
+    )
+    .await;
+    let _ = client.cancel().await;
+    handle.shutdown().await;
+    assert!(replacement_survived, "late cancel closed page B");
+    assert!(
+        fallback_pending,
+        "a refusal changed page B's pending result"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn matching_discover_refusals_close_the_owner_page_and_allow_fallback() {
+    let python = python3().expect("python3 fixture");
+    let data = tempfile::tempdir().expect("isolated daemon data");
+    let handle = spawn_daemon(data.path());
+    let owner = OwnerClient {
+        url_mode: true,
+        ..OwnerClient::default()
+    };
+    let (_server, client) = connect_with(&handle, owner, true).await;
+    for answer in refusal_answers() {
+        let job_id = start_prompting_child(&client, python).await;
+        let (id, url) = discover_owner_page(&client, &job_id).await;
+        let status = retry_owner_page(&client, &job_id, answer, Some(id)).await;
+        assert_eq!(status, "owner_action_required");
+        assert!(
+            page_is_closed(&url).await,
+            "matching refusal left the page live"
+        );
+        let _ = call(
+            &client,
+            "pty_command_stop",
+            serde_json::json!({"job_id": job_id}),
+        )
+        .await;
+    }
+    let _ = client.cancel().await;
+    handle.shutdown().await;
 }
 
 /// Discover handshake: a late retry that carries a stale elicitation id must

@@ -719,6 +719,86 @@ fn credential_url_abandon_falls_back_to_the_native_prompt() {
     });
 }
 
+#[test]
+fn conditional_credential_url_abandon_only_closes_the_pending_page_with_its_id() {
+    let Some(python) = python() else {
+        eprintln!("skipping: python not on PATH");
+        return;
+    };
+    rt().block_on(async {
+        let prompter = format!("test:{SECRET}");
+        let mut h = Harness::with(
+            "url-conditional-abandon",
+            Some(&prompter),
+            None,
+            Some(Duration::from_millis(100)),
+        );
+        let job_id = h.start_child(&python).await;
+        h.wait_awaiting(job_id).await;
+        let close = |elicitation_id| CredentialUrlOp::AbandonIfCurrent { elicitation_id };
+
+        assert!(h.url(job_id, close("missing".into())).await.url.is_none());
+        let original = h.url(job_id, CredentialUrlOp::Open).await;
+        assert!(original.fresh);
+        let original_id = original.elicitation_id.unwrap();
+        h.url(job_id, CredentialUrlOp::Abandon).await;
+        let replacement = h.url(job_id, CredentialUrlOp::Open).await;
+        assert!(replacement.fresh);
+        let replacement_id = replacement.elicitation_id.unwrap();
+        let replacement_url = replacement.url.unwrap();
+
+        for id in [original_id.clone(), String::new(), original_id] {
+            h.url(job_id, close(id)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            h.http(&replacement_url, "GET", None, None, "")
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+        let still_current = h.url(job_id, CredentialUrlOp::Open).await;
+        assert!(!still_current.fresh);
+        assert!(
+            still_current
+                .elicitation_id
+                .is_some_and(|id| id == replacement_id),
+            "replacement page lost its original identity"
+        );
+
+        h.url(job_id, close(replacement_id)).await;
+        assert!(page_is_closed(&replacement_url).await);
+        assert_eq!(h.request(job_id).await.0, CredentialStatus::Provided);
+        assert_eq!(h.wait_exit_code(job_id).await, Some(0));
+        h.assert_secret_never_surfaced(job_id).await;
+    });
+}
+
+#[test]
+fn conditional_credential_url_abandon_preserves_a_settled_outcome() {
+    let Some(python) = python() else {
+        eprintln!("skipping: python not on PATH");
+        return;
+    };
+    rt().block_on(async {
+        let mut h = Harness::new("url-conditional-settled", "none");
+        let job_id = h.start_child(&python).await;
+        h.wait_awaiting(job_id).await;
+        let opened = h.url(job_id, CredentialUrlOp::Open).await;
+        h.url(job_id, CredentialUrlOp::Declined).await;
+        h.url(
+            job_id,
+            CredentialUrlOp::AbandonIfCurrent {
+                elicitation_id: opened.elicitation_id.unwrap(),
+            },
+        )
+        .await;
+        assert_eq!(h.request(job_id).await.0, CredentialStatus::Declined);
+        h.stop(job_id).await;
+    });
+}
+
 /// A client that accepted but whose owner never opened the link: after the
 /// open deadline the page is closed and the native prompt answers, and the
 /// audit row names the channel that did.
