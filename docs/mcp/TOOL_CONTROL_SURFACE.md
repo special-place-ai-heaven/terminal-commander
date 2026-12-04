@@ -245,6 +245,12 @@ instead of raw streams.
 observed event. When `max_signals` caps a response, the cursor remains before
 omitted matches so a later `wait` from that cursor recovers every capped signal.
 
+Repeated matches can share a signal and its sequence number. `run_and_watch`
+makes a bounded attempt to refresh `count` and `last_seen` for retained events.
+Compact events include `count` when it exceeds one. `signal_count` counts
+returned signals. Use `command_output_tail` for the original lines within its
+line and byte limits.
+
 `bucket_wait` returns the next resume cursor and any matching events.
 `heartbeat` is true when `events` is empty. Follow `next_cursor` even on
 a timeout or a filtered append. In `wake_mode="match"`, the wait continues

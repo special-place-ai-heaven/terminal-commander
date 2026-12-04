@@ -5,9 +5,10 @@
 //! The callback selects one engine/transport before entry. This module never retries a start.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use terminal_commander_core::SignalEvent;
+use terminal_commander_core::{BucketId, JobId, SignalEvent};
 
 use crate::{
     CommandStartParams, CommandStartResponse, CommandStatusResponse, IpcError, IpcRequest,
@@ -19,6 +20,7 @@ pub const RUN_AND_WATCH_MAX_WAIT_MS: u64 = 60_000;
 pub const RUN_AND_WATCH_DEFAULT_MAX_SIGNALS: usize = 50;
 pub const RUN_AND_WATCH_MAX_SIGNALS: usize = 500;
 pub const MAX_WAIT_SLICE_MS: u64 = 1_000;
+const MAX_REFRESH_CONTINUATION_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
@@ -115,57 +117,55 @@ where
         degraded: false,
         error: None,
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
     // Always obtain a real status first, even for a zero wait budget.
-    loop {
-        let status = match call(IpcRequest::CommandStatus(crate::CommandStatusParams {
-            job_id: outcome.start.job_id,
-        }))
-        .await
-        {
-            Ok(IpcResponse::CommandStatus(status)) => status,
-            Ok(_) => {
-                outcome.error = Some(unexpected_response());
-                break;
+    let observation = async {
+        loop {
+            let status = read_status(outcome.start.job_id, &mut call).await?;
+            let is_terminal = terminal(status.state);
+            outcome.status = Some(status);
+            let remaining = u64::try_from(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            let slice = if is_terminal {
+                0
+            } else {
+                remaining.min(MAX_WAIT_SLICE_MS)
+            };
+            let captured =
+                collect_wait(&mut outcome, &mut cursor, max_signals, slice, &mut call).await?;
+            if is_terminal || (!options.wait_until_exit && outcome.signals.len() >= max_signals) {
+                break Ok(captured);
             }
-            Err(error) => {
-                outcome.error = Some(error);
-                break;
+            if Instant::now() >= deadline {
+                let captured =
+                    collect_wait(&mut outcome, &mut cursor, max_signals, 0, &mut call).await?;
+                let status = read_status(outcome.start.job_id, &mut call).await?;
+                let is_terminal = terminal(status.state);
+                outcome.status = Some(status);
+                break if is_terminal && outcome.signals.len() < max_signals {
+                    collect_wait(&mut outcome, &mut cursor, max_signals, 0, &mut call).await
+                } else {
+                    Ok(captured)
+                };
             }
-        };
-        let terminal = terminal(status.state);
-        outcome.status = Some(status);
-        let remaining = u64::try_from(
-            deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
-        let slice = if terminal {
-            0
-        } else {
-            remaining.min(MAX_WAIT_SLICE_MS)
-        };
-        let request = wait_request(&outcome, cursor, max_signals, slice);
-        if let Err(error) =
-            collect_wait(call(request).await, &mut outcome, &mut cursor, max_signals)
-        {
-            outcome.error = Some(error);
-            break;
         }
-        if terminal || (!options.wait_until_exit && outcome.signals.len() >= max_signals) {
-            break;
+    }
+    .await;
+    match observation {
+        Ok(refresh_count) => {
+            refresh_repeats(
+                outcome.start.bucket_id,
+                &mut outcome.signals[..refresh_count],
+                deadline,
+                &mut call,
+            )
+            .await;
         }
-        if std::time::Instant::now() >= deadline {
-            // One final nonblocking drain preserves events arriving at the deadline.
-            let request = wait_request(&outcome, cursor, max_signals, 0);
-            if let Err(error) =
-                collect_wait(call(request).await, &mut outcome, &mut cursor, max_signals)
-            {
-                outcome.error = Some(error);
-            }
-            break;
-        }
+        Err(error) => outcome.error = Some(error),
     }
     outcome.degraded = outcome.error.is_some();
     outcome.complete = !outcome.degraded
@@ -178,6 +178,18 @@ where
     // incompleteness; a signal-cap claim is made only on an uninterrupted result.
     outcome.signals_capped = !outcome.degraded && outcome.signals.len() >= max_signals;
     Ok(outcome)
+}
+
+async fn read_status<F, Fut>(job_id: JobId, call: &mut F) -> Result<CommandStatusResponse, IpcError>
+where
+    F: FnMut(IpcRequest) -> Fut,
+    Fut: Future<Output = Result<IpcResponse, IpcError>>,
+{
+    let request = IpcRequest::CommandStatus(crate::CommandStatusParams { job_id });
+    let IpcResponse::CommandStatus(status) = call(request).await? else {
+        return Err(unexpected_response());
+    };
+    Ok(status)
 }
 
 const fn terminal(state: terminal_commander_core::JobState) -> bool {
@@ -195,33 +207,48 @@ fn unexpected_response() -> IpcError {
     )
 }
 
-fn wait_request(
-    outcome: &RunAndWatchOutcome,
+const fn wait_request(
+    bucket_id: BucketId,
     cursor: u64,
-    max_signals: usize,
+    limit: usize,
     timeout_ms: u64,
 ) -> IpcRequest {
     IpcRequest::BucketWait(crate::BucketWaitParams {
-        bucket_id: outcome.start.bucket_id,
+        bucket_id,
         cursor,
         severity_min: None,
         kind_filter: None,
-        limit: Some(max_signals.saturating_sub(outcome.signals.len()).max(1)),
+        limit: Some(limit),
         timeout_ms: Some(timeout_ms),
         wake_mode: None,
     })
 }
 
-fn collect_wait(
-    response: Result<IpcResponse, IpcError>,
+async fn collect_wait<F, Fut>(
     outcome: &mut RunAndWatchOutcome,
     observation_cursor: &mut u64,
     max_signals: usize,
-) -> Result<(), IpcError> {
-    let IpcResponse::BucketWait(response) = response? else {
+    timeout_ms: u64,
+    call: &mut F,
+) -> Result<usize, IpcError>
+where
+    F: FnMut(IpcRequest) -> Fut,
+    Fut: Future<Output = Result<IpcResponse, IpcError>>,
+{
+    let captured = outcome.signals.len();
+    let remaining = max_signals.saturating_sub(captured);
+    let request = wait_request(
+        outcome.start.bucket_id,
+        *observation_cursor,
+        remaining.max(1),
+        timeout_ms,
+    );
+    let IpcResponse::BucketWait(response) = call(request).await? else {
         return Err(unexpected_response());
     };
-    let remaining = max_signals.saturating_sub(outcome.signals.len());
+    if response.events.is_empty() {
+        return Ok(captured);
+    }
     *observation_cursor = response.next_cursor;
     outcome.signals.extend(
         response
@@ -233,5 +260,45 @@ fn collect_wait(
     if remaining > 0 {
         outcome.cursor = *observation_cursor;
     }
-    Ok(())
+    Ok(captured)
+}
+
+async fn refresh_repeats<F, Fut>(
+    bucket_id: BucketId,
+    mut captured: &mut [SignalEvent],
+    deadline: Instant,
+    call: &mut F,
+) where
+    F: FnMut(IpcRequest) -> Fut,
+    Fut: Future<Output = Result<IpcResponse, IpcError>>,
+{
+    let continuation_deadline =
+        deadline.min(Instant::now() + Duration::from_millis(MAX_REFRESH_CONTINUATION_MS));
+    let mut first_page = true;
+    while let Some(first) = captured.first() {
+        if !first_page && Instant::now() >= continuation_deadline {
+            break;
+        }
+        first_page = false;
+        let request = wait_request(bucket_id, first.seq.saturating_sub(1), captured.len(), 0);
+        let Ok(IpcResponse::BucketWait(page)) = call(request).await else {
+            break;
+        };
+        let covered = captured.partition_point(|event| event.seq <= page.next_cursor);
+        if covered == 0 {
+            break;
+        }
+        let (observed, next) = captured.split_at_mut(covered);
+        for event in observed {
+            if let Ok(index) = page
+                .events
+                .binary_search_by_key(&event.seq, |event| event.seq)
+                && page.events[index].event_id == event.event_id
+            {
+                event.count = page.events[index].count;
+                event.last_seen = page.events[index].last_seen;
+            }
+        }
+        captured = next;
+    }
 }
