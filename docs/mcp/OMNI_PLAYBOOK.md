@@ -121,6 +121,45 @@ success. To follow one existing job, pass its bucket and cursor to
 `bucket_wait`. After pending signals are delivered, `wake_reason="exit"`
 includes the terminal `job_exit` payload.
 
+#### Repeated inline-rule matches
+
+The default five-second folding window is measured from the last matching
+event's timestamp. A repeat with the same rule ID and version, event kind,
+and capture values updates the retained signal's `count` and `last_seen`.
+The captures normally include the matched line. High and Critical signals
+are exempt. Watch and inline-rule inputs have no folding switch.
+
+With Node.js on PATH, this Code Mode example prints three lines in order.
+Set `compact = True` to see the compact projection.
+
+```python
+compact = False
+watch = run_and_watch(
+    argv=["node", "-e", "console.log('repeat'); setTimeout(() => console.log('single'), 50); setTimeout(() => console.log('repeat'), 100);"],
+    rules=[{"pattern": "."}],
+    wait_until="exit",
+    compact=compact,
+)
+reread = bucket_events_since(
+    bucket_id=watch["bucket_id"], cursor=0, kind_filter="match", compact=compact,
+)
+tail = command_output_tail(job_id=watch["job_id"])
+{"watch": watch, "reread": reread, "tail": tail}
+```
+
+Both watch projections and the bucket reread retain `repeat` with
+`count: 2` beside `single`. An omitted compact `count` means one occurrence.
+`signal_count: 2` counts signal rows in the watch response. The signal cap,
+read filters, and bucket eviction can all leave matches outside that response
+or a later reread.
+
+The raw tail returns `["repeat", "single", "repeat"]` for the same job. It
+reads the output frame ring, which retains up to 4,096 frames or 1 MiB per
+source, whichever limit is reached first. Each frame is capped at 8 KiB.
+A request returns up to 200 lines and 64 KiB. Check `evicted_frames`,
+`truncated_lines` and `truncated_bytes` before using the tail as a record
+of the output. For complete unbounded output, direct the child to write a file.
+
 To wait until any of several jobs exits, call `subscription_open` with
 `sources={"kind": "jobs", "jobs": job_ids}`, then `subscription_pull`. Read
 terminal liveness and events such as `command_exited`, and close the

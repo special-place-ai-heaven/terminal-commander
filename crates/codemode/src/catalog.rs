@@ -564,7 +564,7 @@ const RUN_AND_WATCH_PARAMS: &[ParamSpec] = &[
         py_type: "list[dict] | None",
         required: false,
         default_repr: "None",
-        doc: "Inline comb rules, minimal [{'pattern': 'ERROR'}].",
+        doc: "Inline comb rules, minimal [{'pattern': 'ERROR'}]. Matching repeats fold within 5 seconds by default, except High and Critical. Folded signals carry count; use command_output_tail for bounded raw lines.",
     },
     ParamSpec {
         name: "rules_json",

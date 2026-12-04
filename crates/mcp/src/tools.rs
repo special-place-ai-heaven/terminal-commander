@@ -5922,8 +5922,10 @@ pub struct McpRunAndWatchParams {
     #[serde(default)]
     pub bucket_config_json: Option<String>,
     /// Inline rules; see `command_start_combed`. Minimal:
-    /// `[{"pattern": "ERROR"}]`. Omit to collect no rule signals (you
-    /// still get the exit receipt).
+    /// `[{"pattern": "ERROR"}]`. Matching repeats fold within 5 seconds by
+    /// default, except High and Critical. Folded signals carry `count`; use
+    /// `command_output_tail` for bounded raw lines. Omit to collect no rule
+    /// signals and receive the exit receipt.
     #[serde(default, deserialize_with = "de_opt_rules_lenient")]
     #[schemars(with = "Vec<RuleInput>")]
     pub rules: Option<Vec<RuleInput>>,
