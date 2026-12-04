@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.6](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.5...v0.5.6) (2026-12-04)
+
+
+### Bug Fixes
+
+* collect late watch signals after terminal status ([7b3dc6d](https://github.com/special-place-ai-heaven/terminal-commander/commit/7b3dc6d6b6bf2aec406fce199dd9f1d3ae4c7ecf))
+* preserve repeat counts in watch results ([7b3dc6d](https://github.com/special-place-ai-heaven/terminal-commander/commit/7b3dc6d6b6bf2aec406fce199dd9f1d3ae4c7ecf))
+* report a job exit observed after the final watch drain ([7b3dc6d](https://github.com/special-place-ai-heaven/terminal-commander/commit/7b3dc6d6b6bf2aec406fce199dd9f1d3ae4c7ecf))
+
 ## [0.5.5](https://github.com/special-place-ai-heaven/terminal-commander/compare/v0.5.4...v0.5.5) (2026-12-03)
 
 
