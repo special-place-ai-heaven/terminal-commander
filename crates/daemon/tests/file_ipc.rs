@@ -1965,3 +1965,52 @@ fn file_search_classification_unchanged_and_binary_charges_bytes_read() {
         cleanup(&data);
     });
 }
+
+// LINUS BLOCKING-1 / BRUCE F2 (PR #323): a FIFO at .git/index must neither
+// hang file_search nor lose hits; pruning is disabled for that work tree.
+#[cfg(unix)]
+#[test]
+fn file_search_fifo_git_index_returns_promptly_and_disables_pruning() {
+    let runtime = rt();
+    runtime.block_on(async {
+        let (data, _state, handle) = build_server();
+        let data = std::fs::canonicalize(&data).unwrap();
+        let repo = data.join("fifo-repo");
+        for dir in [".git", "src", "node_modules/x", "vendor"] {
+            std::fs::create_dir_all(repo.join(dir)).unwrap();
+        }
+        write_text(&repo.join("src/a.rs"), "needle src\n");
+        write_text(&repo.join("node_modules/x/n.js"), "needle dep\n");
+        write_text(&repo.join("vendor/v.rs"), "needle vendored\n");
+        let status = std::process::Command::new("mkfifo")
+            .arg(repo.join(".git/index"))
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo");
+
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            dir_search(&handle, &repo, "needle"),
+        )
+        .await
+        .expect("file_search must not block on a FIFO .git/index");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            hit_files(&result),
+            vec![
+                repo.join("node_modules/x/n.js"),
+                repo.join("src/a.rs"),
+                repo.join("vendor/v.rs"),
+            ]
+        );
+        assert_eq!(result.pruned_dirs, Some(0));
+
+        handle.shutdown().await;
+        cleanup(&data);
+    });
+}

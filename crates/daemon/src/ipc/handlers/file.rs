@@ -376,8 +376,31 @@ fn relative_index_key(relative: &Path) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
+/// Opens a regular file for reading, or `None`. A FIFO, socket or device is
+/// rejected before `open`; on Unix the open uses `O_NONBLOCK | O_NOFOLLOW`
+/// and the opened handle is re-checked, so a path swapped to a FIFO or a
+/// symlink between the check and the open can neither block nor be read.
+fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
+    let before = std::fs::symlink_metadata(path).ok()?;
+    if is_link_or_reparse_point(&before) || !before.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path);
+    let file = file.ok()?;
+    file.metadata().ok()?.file_type().is_file().then_some(file)
+}
+
 fn read_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = open_regular_nonblocking(path)?;
     if file.metadata().ok()?.len() > max_bytes {
         return None;
     }
@@ -424,7 +447,8 @@ fn load_tracked_candidate_dirs(
 /// Keys (ASCII-lowercased, '/'-joined) of every tracked path prefix whose last
 /// component is a prune candidate. Tries SHA-1, then SHA-256 hash widths.
 fn parse_git_index_candidate_dirs(bytes: &[u8]) -> Option<HashSet<String>> {
-    parse_git_index(bytes, 20).or_else(|| parse_git_index(bytes, 32))
+    let mut work = 0_usize;
+    parse_git_index(bytes, 20, &mut work).or_else(|| parse_git_index(bytes, 32, &mut work))
 }
 
 fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -450,20 +474,50 @@ fn read_offset_varint(bytes: &[u8]) -> Option<(usize, usize)> {
     Some((value, used + 1))
 }
 
-fn record_candidate_prefixes(path: &str, out: &mut HashSet<String>) {
+/// Longest git index entry path accepted; longer paths make the index
+/// unknown (no pruning), bounding per-entry work and key length.
+const MAX_GIT_INDEX_PATH_BYTES: usize = 4096;
+/// Caps on the tracked candidate-dir set kept from one index.
+const MAX_TRACKED_CANDIDATE_KEYS: usize = 65_536;
+const MAX_TRACKED_CANDIDATE_KEY_BYTES: usize = 8 * 1024 * 1024;
+/// Cap on bytes examined while parsing one index (reconstructed path bytes
+/// plus scanned suffix bytes, summed over entries and both hash widths).
+const MAX_GIT_INDEX_PARSE_WORK: usize = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct TrackedCandidates {
+    keys: HashSet<String>,
+    key_bytes: usize,
+}
+
+/// Records every prefix of `path` ending in a candidate segment. Returns
+/// `None` when a key cap would be exceeded.
+fn record_candidate_prefixes(path: &str, out: &mut TrackedCandidates) -> Option<()> {
     let mut end = 0_usize;
     for segment in path.split('/') {
         let segment_end = end + segment.len();
         if !segment.is_empty() && is_prune_candidate_ignore_case(segment) {
-            out.insert(path[..segment_end].to_ascii_lowercase());
+            let key = path[..segment_end].to_ascii_lowercase();
+            let key_len = key.len();
+            if out.keys.insert(key) {
+                // The set is discarded whenever a cap is exceeded (None), so
+                // inserting before the cap check cannot leak a partial set.
+                out.key_bytes = out.key_bytes.checked_add(key_len)?;
+                if out.keys.len() > MAX_TRACKED_CANDIDATE_KEYS
+                    || out.key_bytes > MAX_TRACKED_CANDIDATE_KEY_BYTES
+                {
+                    return None;
+                }
+            }
         }
         end = segment_end + 1;
     }
+    Some(())
 }
 
 /// Strict parse of a git index (versions 2-4). Any inconsistency yields
 /// `None` (unknown), never a partial set.
-fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
+fn parse_git_index(bytes: &[u8], hash_len: usize, work: &mut usize) -> Option<HashSet<String>> {
     const STAT_BYTES: usize = 40;
     if bytes.get(..4)? != b"DIRC" {
         return None;
@@ -476,7 +530,7 @@ fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
     let body_end = bytes.len().checked_sub(hash_len)?;
     let mut pos = 12_usize;
     let mut previous: Vec<u8> = Vec::new();
-    let mut tracked = HashSet::new();
+    let mut tracked = TrackedCandidates::default();
     for _ in 0..count {
         let start = pos;
         let flags_at = start.checked_add(STAT_BYTES + hash_len)?;
@@ -489,15 +543,17 @@ fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
             pos += 2;
         }
         let rest = bytes.get(pos..body_end)?;
-        let path = if version == 4 {
+        if version == 4 {
             let (strip, used) = read_offset_varint(rest)?;
             let suffix = rest.get(used..)?;
             let nul = suffix.iter().position(|&b| b == 0)?;
             let keep = previous.len().checked_sub(strip)?;
-            let mut path = previous[..keep].to_vec();
-            path.extend_from_slice(&suffix[..nul]);
+            // Mutate the previous path in place: no per-entry copy of the
+            // shared prefix beyond the truncation itself.
+            *work = work.checked_add(used + nul)?;
+            previous.truncate(keep);
+            previous.extend_from_slice(&suffix[..nul]);
             pos += used + nul + 1;
-            path
         } else {
             let name_len = usize::from(flags & 0x0fff);
             let nul = if name_len < 0x0fff {
@@ -511,13 +567,18 @@ fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
                 return None;
             }
             pos = end;
-            rest[..nul].to_vec()
-        };
-        if path.is_empty() || path.contains(&0) {
+            previous.clear();
+            previous.extend_from_slice(&rest[..nul]);
+        }
+        if previous.is_empty() || previous.len() > MAX_GIT_INDEX_PATH_BYTES || previous.contains(&0)
+        {
             return None;
         }
-        record_candidate_prefixes(std::str::from_utf8(&path).ok()?, &mut tracked);
-        previous = path;
+        *work = work.checked_add(previous.len())?;
+        if *work > MAX_GIT_INDEX_PARSE_WORK {
+            return None;
+        }
+        record_candidate_prefixes(std::str::from_utf8(&previous).ok()?, &mut tracked)?;
     }
     while pos < body_end {
         // A split index keeps entries in a shared index file: unknown.
@@ -527,7 +588,7 @@ fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
         let size = usize::try_from(be_u32(bytes, pos + 4)?).ok()?;
         pos = pos.checked_add(8)?.checked_add(size)?;
     }
-    (pos == body_end).then_some(tracked)
+    (pos == body_end).then_some(tracked.keys)
 }
 
 #[cfg(windows)]
@@ -1284,6 +1345,62 @@ mod tests {
         // Truncated or garbage input is unknown, never a partial set.
         assert!(super::parse_git_index_candidate_dirs(&v2[..v2.len() - 30]).is_none());
         assert!(super::parse_git_index_candidate_dirs(b"DIRC").is_none());
+    }
+
+    /// BRUCE F1 (PR #323): hostile index shapes are bounded; any cap breach is
+    /// unknown (no pruning), and a path at the length cap still parses.
+    #[test]
+    fn git_index_parser_bounds_hostile_amplification() {
+        fn v2(paths: &[String]) -> Vec<u8> {
+            let mut out = b"DIRC\0\0\0\x02".to_vec();
+            out.extend(u32::try_from(paths.len()).unwrap().to_be_bytes());
+            for path in paths {
+                let start = out.len();
+                out.extend([0_u8; 60]);
+                let len = u16::try_from(path.len().min(0x0fff)).unwrap();
+                out.extend(len.to_be_bytes());
+                out.extend(path.as_bytes());
+                let unpadded = out.len() - start;
+                out.resize(start + ((unpadded + 8) & !7), 0);
+            }
+            out.extend([0_u8; 20]);
+            out
+        }
+        // Oversized path entry.
+        let at_cap = format!("vendor/{}", "a".repeat(4096 - 7));
+        assert!(
+            super::parse_git_index_candidate_dirs(&v2(std::slice::from_ref(&at_cap))).is_some()
+        );
+        assert!(super::parse_git_index_candidate_dirs(&v2(&[format!("{at_cap}a")])).is_none());
+
+        // Repeated node_modules segments across distinct top-level dirs.
+        let repeated = "node_modules/".repeat(300);
+        let ok: Vec<String> = (0..10).map(|i| format!("p{i}/{repeated}f")).collect();
+        assert!(super::parse_git_index_candidate_dirs(&v2(&ok)).is_some());
+        let over: Vec<String> = (0..20).map(|i| format!("p{i}/{repeated}f")).collect();
+        assert!(super::parse_git_index_candidate_dirs(&v2(&over)).is_none());
+
+        // v4 strip-0 amplification: long shared prefix repeated by many entries.
+        let long = format!("vendor/{}", "b".repeat(4000));
+        let mut v4 = b"DIRC\0\0\0\x04".to_vec();
+        let entries = 140_000_u32;
+        v4.extend(entries.to_be_bytes());
+        for i in 0..entries {
+            v4.extend([0_u8; 60]);
+            v4.extend(0_u16.to_be_bytes());
+            if i == 0 {
+                v4.push(0);
+                v4.extend(long.as_bytes());
+            } else {
+                v4.push(1);
+                v4.push(b'c');
+            }
+            v4.push(0);
+        }
+        v4.extend([0_u8; 20]);
+        let started = std::time::Instant::now();
+        assert!(super::parse_git_index_candidate_dirs(&v4).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[cfg(windows)]
