@@ -2864,6 +2864,12 @@ pub struct FileSearchResponse {
     /// Omitted for the legacy single-file response shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entries_skipped: Option<u64>,
+    /// Directory-search diagnostic: build/vendor directories (`node_modules`,
+    /// `target`, `dist`, `build`, `.venv`, `__pycache__`, `.next`, `vendor`)
+    /// not descended because git tracks nothing in them. Never the requested
+    /// root. Omitted for the legacy single-file response shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_dirs: Option<u64>,
 }
 
 /// Kind of a single directory entry, from `symlink_metadata` (never
