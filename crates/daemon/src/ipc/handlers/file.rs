@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 The Terminal Commander Authors
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead as _, Read as _};
 use std::path::Path;
 use std::sync::Arc;
@@ -201,6 +201,14 @@ struct SearchNeedle<'a> {
     max_snippet: usize,
 }
 
+/// A failed scan and the bytes the scanner consumed before it failed. The
+/// directory walk charges only `bytes_read` to the scan budget (RG-T2), never
+/// the whole file size.
+struct ScanFailure {
+    error: IpcError,
+    bytes_read: u64,
+}
+
 #[derive(Clone, Copy)]
 struct SearchBudget {
     max_matches: u32,
@@ -212,12 +220,21 @@ fn search_regular_file(
     needle: &SearchNeedle<'_>,
     budget: SearchBudget,
     include_match_path: bool,
-) -> Result<(Vec<FileSearchMatch>, u64, bool), IpcError> {
+) -> Result<(Vec<FileSearchMatch>, u64, bool), ScanFailure> {
+    let unread = |error: IpcError| ScanFailure {
+        error,
+        bytes_read: 0,
+    };
     let file = std::fs::File::open(path)
-        .map_err(|e| IpcError::new(IpcErrorCode::Internal, format!("open: {e}")))?;
+        .map_err(|e| unread(IpcError::new(IpcErrorCode::Internal, format!("open: {e}"))))?;
     let file_bytes = file
         .metadata()
-        .map_err(|e| IpcError::new(IpcErrorCode::Internal, format!("metadata: {e}")))?
+        .map_err(|e| {
+            unread(IpcError::new(
+                IpcErrorCode::Internal,
+                format!("metadata: {e}"),
+            ))
+        })?
         .len();
     let mut reader = std::io::BufReader::new(file).take(budget.max_bytes);
     let mut matches = Vec::new();
@@ -229,7 +246,10 @@ fn search_regular_file(
         buf.clear();
         let read = reader
             .read_until(b'\n', &mut buf)
-            .map_err(|e| IpcError::new(IpcErrorCode::Internal, format!("read_line: {e}")))?;
+            .map_err(|e| ScanFailure {
+                error: IpcError::new(IpcErrorCode::Internal, format!("read_line: {e}")),
+                bytes_read: bytes_scanned,
+            })?;
         if read == 0 {
             break;
         }
@@ -249,10 +269,13 @@ fn search_regular_file(
                 std::str::from_utf8(&buf[..error.valid_up_to()]).unwrap_or_default()
             }
             Err(_) => {
-                return Err(IpcError::new(
-                    IpcErrorCode::FileBinary,
-                    format!("'{}' contains non-UTF-8 bytes", path.display()),
-                ));
+                return Err(ScanFailure {
+                    error: IpcError::new(
+                        IpcErrorCode::FileBinary,
+                        format!("'{}' contains non-UTF-8 bytes", path.display()),
+                    ),
+                    bytes_read: bytes_scanned,
+                });
             }
         };
         let pos = if needle.case_insensitive {
@@ -282,6 +305,229 @@ fn is_version_control_metadata_dir(path: &Path) -> bool {
             || name == std::ffi::OsStr::new(".hg")
             || name == std::ffi::OsStr::new(".svn")
     })
+}
+
+/// Build and dependency directory names `file_search` does not descend into
+/// (RG-T1), unless git tracks something inside them or the caller's own path
+/// is inside one. The requested root itself is never pruned.
+const PRUNE_CANDIDATE_DIRS: [&str; 8] = [
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "__pycache__",
+    ".next",
+    "vendor",
+];
+
+/// Upper bound on a git index read to decide pruning. A larger index is
+/// treated as unknown, which disables pruning for that work tree.
+const MAX_GIT_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn is_prune_candidate(name: &std::ffi::OsStr) -> bool {
+    PRUNE_CANDIDATE_DIRS
+        .iter()
+        .any(|candidate| name == std::ffi::OsStr::new(candidate))
+}
+
+fn is_prune_candidate_ignore_case(name: &str) -> bool {
+    PRUNE_CANDIDATE_DIRS
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+fn has_git_entry(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
+}
+
+/// `true` when the search root, or an ancestor up to its git work tree root,
+/// is itself a build/vendor directory: the caller deliberately searches inside
+/// dependencies, so nothing below it is pruned.
+fn root_is_inside_prune_candidate(root: &Path) -> bool {
+    for dir in root.ancestors() {
+        if dir
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(is_prune_candidate_ignore_case)
+        {
+            return true;
+        }
+        if has_git_entry(dir) {
+            return false;
+        }
+    }
+    false
+}
+
+/// ASCII-lowercased, '/'-joined form of a path relative to a work tree.
+/// `None` for anything that cannot be compared with a git index path.
+fn relative_index_key(relative: &Path) -> Option<String> {
+    let mut key = String::new();
+    for component in relative.components() {
+        let std::path::Component::Normal(part) = component else {
+            return None;
+        };
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.push_str(&part.to_str()?.to_ascii_lowercase());
+    }
+    (!key.is_empty()).then_some(key)
+}
+
+fn read_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max_bytes {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (u64::try_from(bytes.len()).ok()? <= max_bytes).then_some(bytes)
+}
+
+/// Tracked build/vendor directory keys of the git work tree `worktree`, or
+/// `None` when that cannot be known (no readable index, policy denial, split
+/// index, parse failure). `None` disables pruning in that tree. Every file
+/// read here goes through `resolve_and_authorize_file`; no git process runs.
+fn load_tracked_candidate_dirs(
+    state: &Arc<DaemonState>,
+    worktree: &Path,
+) -> Option<HashSet<String>> {
+    let dot_git = worktree.join(".git");
+    let metadata = std::fs::symlink_metadata(&dot_git).ok()?;
+    let index_path = if metadata.is_dir() {
+        dot_git.join("index")
+    } else if metadata.is_file() {
+        // Linked worktree or submodule: `.git` is a `gitdir: <path>` pointer.
+        let pointer = resolve_and_authorize_file(state, &dot_git, false).ok()?;
+        let text = read_bounded(&pointer, 4096)?;
+        let gitdir = std::str::from_utf8(&text)
+            .ok()?
+            .lines()
+            .next()?
+            .strip_prefix("gitdir:")?
+            .trim();
+        if gitdir.is_empty() {
+            return None;
+        }
+        worktree.join(gitdir).join("index")
+    } else {
+        return None;
+    };
+    let index_path = resolve_and_authorize_file(state, &index_path, false).ok()?;
+    parse_git_index_candidate_dirs(&read_bounded(&index_path, MAX_GIT_INDEX_BYTES)?)
+}
+
+/// Keys (ASCII-lowercased, '/'-joined) of every tracked path prefix whose last
+/// component is a prune candidate. Tries SHA-1, then SHA-256 hash widths.
+fn parse_git_index_candidate_dirs(bytes: &[u8]) -> Option<HashSet<String>> {
+    parse_git_index(bytes, 20).or_else(|| parse_git_index(bytes, 32))
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(
+        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
+}
+
+/// Index v4 offset varint: 7 bits per byte, high bit = more, and each
+/// continuation adds one before shifting. Returns (value, bytes used).
+fn read_offset_varint(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut used = 0_usize;
+    let mut byte = *bytes.first()?;
+    let mut value = usize::from(byte & 0x7f);
+    while byte & 0x80 != 0 {
+        used += 1;
+        byte = *bytes.get(used)?;
+        value = value
+            .checked_add(1)?
+            .checked_mul(128)?
+            .checked_add(usize::from(byte & 0x7f))?;
+    }
+    Some((value, used + 1))
+}
+
+fn record_candidate_prefixes(path: &str, out: &mut HashSet<String>) {
+    let mut end = 0_usize;
+    for segment in path.split('/') {
+        let segment_end = end + segment.len();
+        if !segment.is_empty() && is_prune_candidate_ignore_case(segment) {
+            out.insert(path[..segment_end].to_ascii_lowercase());
+        }
+        end = segment_end + 1;
+    }
+}
+
+/// Strict parse of a git index (versions 2-4). Any inconsistency yields
+/// `None` (unknown), never a partial set.
+fn parse_git_index(bytes: &[u8], hash_len: usize) -> Option<HashSet<String>> {
+    const STAT_BYTES: usize = 40;
+    if bytes.get(..4)? != b"DIRC" {
+        return None;
+    }
+    let version = be_u32(bytes, 4)?;
+    if !(2..=4).contains(&version) {
+        return None;
+    }
+    let count = be_u32(bytes, 8)?;
+    let body_end = bytes.len().checked_sub(hash_len)?;
+    let mut pos = 12_usize;
+    let mut previous: Vec<u8> = Vec::new();
+    let mut tracked = HashSet::new();
+    for _ in 0..count {
+        let start = pos;
+        let flags_at = start.checked_add(STAT_BYTES + hash_len)?;
+        let flags = u16::from_be_bytes(bytes.get(flags_at..flags_at + 2)?.try_into().ok()?);
+        pos = flags_at + 2;
+        if flags & 0x4000 != 0 {
+            if version < 3 {
+                return None;
+            }
+            pos += 2;
+        }
+        let rest = bytes.get(pos..body_end)?;
+        let path = if version == 4 {
+            let (strip, used) = read_offset_varint(rest)?;
+            let suffix = rest.get(used..)?;
+            let nul = suffix.iter().position(|&b| b == 0)?;
+            let keep = previous.len().checked_sub(strip)?;
+            let mut path = previous[..keep].to_vec();
+            path.extend_from_slice(&suffix[..nul]);
+            pos += used + nul + 1;
+            path
+        } else {
+            let name_len = usize::from(flags & 0x0fff);
+            let nul = if name_len < 0x0fff {
+                (rest.get(name_len) == Some(&0)).then_some(name_len)?
+            } else {
+                rest.iter().position(|&b| b == 0)?
+            };
+            let unpadded = pos - start + nul;
+            let end = start.checked_add((unpadded + 8) & !7)?;
+            if end > body_end || bytes[start + unpadded..end].iter().any(|&b| b != 0) {
+                return None;
+            }
+            pos = end;
+            rest[..nul].to_vec()
+        };
+        if path.is_empty() || path.contains(&0) {
+            return None;
+        }
+        record_candidate_prefixes(std::str::from_utf8(&path).ok()?, &mut tracked);
+        previous = path;
+    }
+    while pos < body_end {
+        // A split index keeps entries in a shared index file: unknown.
+        if bytes.get(pos..pos + 4)? == b"link" {
+            return None;
+        }
+        let size = usize::try_from(be_u32(bytes, pos + 4)?).ok()?;
+        pos = pos.checked_add(8)?.checked_add(size)?;
+    }
+    (pos == body_end).then_some(tracked)
 }
 
 #[cfg(windows)]
@@ -314,13 +560,19 @@ struct DirectorySearch<'a> {
     entries_visited: u64,
     entries_skipped: u64,
     truncated: bool,
+    prune_enabled: bool,
+    pruned_dirs: u64,
+    /// Per-request cache: git work tree root -> tracked candidate dir keys,
+    /// `None` when unknown (prune nothing there). Filled lazily.
+    tracked_by_worktree: HashMap<std::path::PathBuf, Option<HashSet<String>>>,
 }
 
 impl<'a> DirectorySearch<'a> {
-    const fn new(
+    fn new(
         state: &'a Arc<DaemonState>,
         needle: &'a SearchNeedle<'a>,
         max_matches: u32,
+        prune_enabled: bool,
     ) -> Self {
         Self {
             state,
@@ -332,7 +584,40 @@ impl<'a> DirectorySearch<'a> {
             entries_visited: 0,
             entries_skipped: 0,
             truncated: false,
+            prune_enabled,
+            pruned_dirs: 0,
+            tracked_by_worktree: HashMap::new(),
         }
+    }
+
+    /// RG-T1: `true` when `dir` (a child of the walk, never the root) is a
+    /// build/vendor directory holding nothing git tracks.
+    fn should_prune(&mut self, dir: &Path) -> bool {
+        if !self.prune_enabled {
+            return false;
+        }
+        if !dir.file_name().is_some_and(is_prune_candidate) || has_git_entry(dir) {
+            return false;
+        }
+        let Some(parent) = dir.parent() else {
+            return false;
+        };
+        let Some(worktree) = parent.ancestors().find(|ancestor| has_git_entry(ancestor)) else {
+            // Not inside any git work tree: nothing here can be tracked.
+            return true;
+        };
+        let state = self.state;
+        let tracked = self
+            .tracked_by_worktree
+            .entry(worktree.to_path_buf())
+            .or_insert_with(|| load_tracked_candidate_dirs(state, worktree));
+        let Some(tracked) = tracked else {
+            return false;
+        };
+        let Some(key) = dir.strip_prefix(worktree).ok().and_then(relative_index_key) else {
+            return false;
+        };
+        !tracked.contains(&key)
     }
 
     fn process_entry(
@@ -357,18 +642,20 @@ impl<'a> DirectorySearch<'a> {
         } else if file_type.is_dir() {
             if is_version_control_metadata_dir(&entry_path) {
                 self.entries_skipped = self.entries_skipped.saturating_add(1);
+            } else if self.should_prune(&entry_path) {
+                self.pruned_dirs = self.pruned_dirs.saturating_add(1);
             } else {
                 child_dirs.push(entry_path);
             }
         } else if file_type.is_file() {
-            return self.process_file(&entry_path, metadata.len());
+            return self.process_file(&entry_path);
         } else {
             self.entries_skipped = self.entries_skipped.saturating_add(1);
         }
         false
     }
 
-    fn process_file(&mut self, entry_path: &Path, file_bytes: u64) -> bool {
+    fn process_file(&mut self, entry_path: &Path) -> bool {
         let remaining_matches = self
             .max_matches
             .saturating_sub(u32::try_from(self.matches.len()).unwrap_or(u32::MAX));
@@ -381,7 +668,7 @@ impl<'a> DirectorySearch<'a> {
             self.entries_skipped = self.entries_skipped.saturating_add(1);
             return false;
         };
-        if let Ok((mut file_matches, scanned, file_truncated)) = search_regular_file(
+        match search_regular_file(
             &candidate,
             self.needle,
             SearchBudget {
@@ -390,21 +677,26 @@ impl<'a> DirectorySearch<'a> {
             },
             true,
         ) {
-            self.files_scanned = self.files_scanned.saturating_add(1);
-            self.bytes_scanned = self.bytes_scanned.saturating_add(scanned);
-            self.matches.append(&mut file_matches);
-            if file_truncated {
-                self.truncated = true;
-                return true;
+            Ok((mut file_matches, scanned, file_truncated)) => {
+                self.files_scanned = self.files_scanned.saturating_add(1);
+                self.bytes_scanned = self.bytes_scanned.saturating_add(scanned);
+                self.matches.append(&mut file_matches);
+                if file_truncated {
+                    self.truncated = true;
+                    return true;
+                }
             }
-        } else {
-            self.entries_skipped = self.entries_skipped.saturating_add(1);
-            self.bytes_scanned = self
-                .bytes_scanned
-                .saturating_add(file_bytes.min(remaining_bytes));
-            if self.bytes_scanned >= MAX_FILE_SEARCH_SCAN_BYTES {
-                self.truncated = true;
-                return true;
+            Err(failure) => {
+                // RG-T2: charge only the bytes actually read before the
+                // failure, not the whole file size.
+                self.entries_skipped = self.entries_skipped.saturating_add(1);
+                self.bytes_scanned = self
+                    .bytes_scanned
+                    .saturating_add(failure.bytes_read.min(remaining_bytes));
+                if self.bytes_scanned >= MAX_FILE_SEARCH_SCAN_BYTES {
+                    self.truncated = true;
+                    return true;
+                }
             }
         }
         false
@@ -418,6 +710,7 @@ impl<'a> DirectorySearch<'a> {
             bytes_scanned: self.bytes_scanned,
             files_scanned: Some(self.files_scanned),
             entries_skipped: Some(self.entries_skipped),
+            pruned_dirs: Some(self.pruned_dirs),
         }
     }
 }
@@ -429,7 +722,12 @@ fn search_directory_tree(
     needle: &SearchNeedle<'_>,
     max_matches: u32,
 ) -> Result<FileSearchResponse, IpcError> {
-    let mut search = DirectorySearch::new(state, needle, max_matches);
+    let mut search = DirectorySearch::new(
+        state,
+        needle,
+        max_matches,
+        !root_is_inside_prune_candidate(root),
+    );
     let mut pending = VecDeque::from([root.to_path_buf()]);
     'walk: while let Some(dir) = pending.pop_front() {
         let read_dir = match std::fs::read_dir(&dir) {
@@ -502,7 +800,8 @@ pub(in crate::ipc::server) fn handle_file_search(
                 max_bytes: MAX_FILE_SEARCH_SCAN_BYTES,
             },
             false,
-        )?;
+        )
+        .map_err(|failure| failure.error)?;
         return Ok(IpcResponse::FileSearch(FileSearchResponse {
             path: params.path.clone(),
             matches,
@@ -510,6 +809,7 @@ pub(in crate::ipc::server) fn handle_file_search(
             bytes_scanned,
             files_scanned: None,
             entries_skipped: None,
+            pruned_dirs: None,
         }));
     }
 
@@ -935,6 +1235,56 @@ pub(in crate::ipc::server) fn handle_file_watch_list(state: &Arc<DaemonState>) -
 #[cfg(test)]
 mod tests {
     use super::center_snippet;
+
+    #[test]
+    fn git_index_parser_keeps_tracked_candidate_prefixes() {
+        fn entry_v2(out: &mut Vec<u8>, path: &str, flags_extra: u16) {
+            let start = out.len();
+            out.extend([0_u8; 60]);
+            out.extend((u16::try_from(path.len()).unwrap() | flags_extra).to_be_bytes());
+            out.extend(path.as_bytes());
+            let unpadded = out.len() - start;
+            out.resize(start + ((unpadded + 8) & !7), 0);
+        }
+        let paths = [
+            "a/Vendor/b/c.rs",
+            "frontend/dist/app.js",
+            "sub",
+            "x/node_modules/",
+        ];
+        let mut v2 = b"DIRC\0\0\0\x02\0\0\0\x04".to_vec();
+        for path in paths {
+            entry_v2(&mut v2, path, 0);
+        }
+        let mut with_ext = v2.clone();
+        v2.extend([0_u8; 20]);
+        let tracked = super::parse_git_index_candidate_dirs(&v2).expect("v2 parses");
+        let mut keys: Vec<_> = tracked.into_iter().collect();
+        keys.sort();
+        assert_eq!(keys, ["a/vendor", "frontend/dist", "x/node_modules"]);
+
+        // Split index ("link" extension) is unknown.
+        with_ext.extend(b"link\0\0\0\0");
+        with_ext.extend([0_u8; 20]);
+        assert!(super::parse_git_index_candidate_dirs(&with_ext).is_none());
+
+        // v4 prefix compression: "vendor/a.rs" then strip 4 ("a.rs") + "b/c.rs".
+        let mut v4 = b"DIRC\0\0\0\x04\0\0\0\x02".to_vec();
+        for (strip, suffix) in [(0_u8, "vendor/a.rs"), (4, "b/c.rs")] {
+            v4.extend([0_u8; 60]);
+            v4.extend(u16::try_from(suffix.len()).unwrap().to_be_bytes());
+            v4.push(strip);
+            v4.extend(suffix.as_bytes());
+            v4.push(0);
+        }
+        v4.extend([0_u8; 20]);
+        let tracked = super::parse_git_index_candidate_dirs(&v4).expect("v4 parses");
+        assert!(tracked.contains("vendor"));
+
+        // Truncated or garbage input is unknown, never a partial set.
+        assert!(super::parse_git_index_candidate_dirs(&v2[..v2.len() - 30]).is_none());
+        assert!(super::parse_git_index_candidate_dirs(b"DIRC").is_none());
+    }
 
     #[cfg(windows)]
     #[test]

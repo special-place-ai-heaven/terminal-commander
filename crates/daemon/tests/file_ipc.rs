@@ -1796,3 +1796,172 @@ fn file_list_dir_rejects_relative_path() {
         cleanup(&data);
     });
 }
+
+// IDEA-006-T1 (RG-T1 + RG-T2) fixtures.
+
+/// Hand-built git index v2 (SHA-1) listing paths, sorted, no extensions.
+fn git_index_v2(paths: &[&str]) -> Vec<u8> {
+    let mut bytes = b"DIRC".to_vec();
+    bytes.extend(2_u32.to_be_bytes());
+    bytes.extend(u32::try_from(paths.len()).unwrap().to_be_bytes());
+    for path in paths {
+        let start = bytes.len();
+        bytes.extend([0_u8; 60]);
+        bytes.extend(u16::try_from(path.len()).unwrap().to_be_bytes());
+        bytes.extend(path.as_bytes());
+        let unpadded = bytes.len() - start;
+        bytes.resize(start + ((unpadded + 8) & !7), 0);
+    }
+    bytes.extend([0_u8; 20]);
+    bytes
+}
+
+async fn dir_search(
+    handle: &terminal_commanderd::ServerHandle,
+    root: &std::path::Path,
+    query: &str,
+) -> terminal_commanderd::FileSearchResponse {
+    let client =
+        DaemonClient::new(handle.socket_path().to_path_buf()).with_timeout(Duration::from_secs(5));
+    match client
+        .call(
+            1,
+            IpcRequest::FileSearch(FileSearchParams {
+                path: root.to_path_buf(),
+                query: query.to_owned(),
+                case_insensitive: None,
+                max_matches: Some(100),
+                max_snippet_bytes: None,
+            }),
+        )
+        .await
+        .expect("directory search")
+    {
+        IpcResponse::FileSearch(result) => result,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn hit_files(result: &terminal_commanderd::FileSearchResponse) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = result
+        .matches
+        .iter()
+        .filter_map(|m| m.path.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+#[test]
+fn file_search_prunes_untracked_build_dirs_but_keeps_tracked_and_root() {
+    let runtime = rt();
+    runtime.block_on(async {
+        let (data, _state, handle) = build_server();
+        let data = std::fs::canonicalize(&data).unwrap();
+
+        // Non-git tree: node_modules and target are pruned, src is searched.
+        let plain = data.join("plain");
+        for dir in ["src", "node_modules/pkg", "target/debug"] {
+            std::fs::create_dir_all(plain.join(dir)).unwrap();
+        }
+        write_text(&plain.join("src/a.rs"), "needle src\n");
+        write_text(&plain.join("node_modules/pkg/i.js"), "needle dep\n");
+        write_text(&plain.join("target/debug/o.txt"), "needle out\n");
+        let result = dir_search(&handle, &plain, "needle").await;
+        assert_eq!(hit_files(&result), vec![plain.join("src/a.rs")]);
+        assert_eq!(result.pruned_dirs, Some(2));
+
+        // Git tree: tracked vendor/ and nested frontend/dist/ are searched,
+        // untracked node_modules/ is pruned.
+        let repo = data.join("repo");
+        for dir in [".git", "vendor/lib", "frontend/dist", "node_modules/x"] {
+            std::fs::create_dir_all(repo.join(dir)).unwrap();
+        }
+        std::fs::write(
+            repo.join(".git/index"),
+            git_index_v2(&["frontend/dist/app.js", "vendor/lib/v.rs"]),
+        )
+        .unwrap();
+        write_text(&repo.join("vendor/lib/v.rs"), "needle vendored\n");
+        write_text(&repo.join("frontend/dist/app.js"), "needle dist\n");
+        write_text(&repo.join("node_modules/x/n.js"), "needle untracked\n");
+        let result = dir_search(&handle, &repo, "needle").await;
+        assert_eq!(
+            hit_files(&result),
+            vec![
+                repo.join("frontend/dist/app.js"),
+                repo.join("vendor/lib/v.rs")
+            ]
+        );
+        assert_eq!(result.pruned_dirs, Some(1));
+
+        // Unknown index (garbage) prunes nothing in that tree.
+        std::fs::write(repo.join(".git/index"), b"not an index").unwrap();
+        let result = dir_search(&handle, &repo, "needle").await;
+        assert_eq!(result.matches.len(), 3);
+        assert_eq!(result.pruned_dirs, Some(0));
+
+        // Requested root inside a candidate dir: never pruned, nothing below pruned.
+        let deps = plain.join("node_modules");
+        std::fs::create_dir_all(deps.join("pkg/dist")).unwrap();
+        write_text(&deps.join("pkg/dist/d.js"), "needle nested\n");
+        let result = dir_search(&handle, &deps, "needle").await;
+        assert_eq!(result.matches.len(), 2);
+        assert_eq!(result.pruned_dirs, Some(0));
+
+        handle.shutdown().await;
+        cleanup(&data);
+    });
+}
+
+#[test]
+fn file_search_classification_unchanged_and_binary_charges_bytes_read() {
+    let runtime = rt();
+    runtime.block_on(async {
+        let (data, _state, handle) = build_server();
+        let data = std::fs::canonicalize(&data).unwrap();
+        let root = data.join("classify");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut nul_late = vec![b'a'; 9_000];
+        nul_late.push(0);
+        nul_late.extend(b"\nneedle late\n");
+        std::fs::write(root.join("b_nul_9000.txt"), &nul_late).unwrap();
+        std::fs::write(root.join("c_nul_early.txt"), b"ab\0cd\nneedle early\n").unwrap();
+        std::fs::write(root.join("d_invalid.txt"), b"needle \xff here\n").unwrap();
+        std::fs::write(root.join("e_bom.txt"), b"\xef\xbb\xbfneedle bom\n").unwrap();
+        std::fs::write(root.join("f_crlf.txt"), b"one\r\nneedle crlf\r\n").unwrap();
+        // 4 MiB binary sorted first: only the bytes read may be charged.
+        let mut big = vec![0xff_u8; 4 * 1024 * 1024];
+        big[10] = b'\n';
+        std::fs::write(root.join("a_big.bin"), &big).unwrap();
+
+        let result = dir_search(&handle, &root, "needle").await;
+        assert_eq!(
+            hit_files(&result),
+            vec![
+                root.join("b_nul_9000.txt"),
+                root.join("c_nul_early.txt"),
+                root.join("e_bom.txt"),
+                root.join("f_crlf.txt"),
+            ]
+        );
+        let crlf = result
+            .matches
+            .iter()
+            .find(|m| m.path.as_deref() == Some(root.join("f_crlf.txt").as_path()))
+            .unwrap();
+        assert_eq!(crlf.line, 2);
+        assert_eq!(crlf.snippet, "needle crlf");
+        assert_eq!(result.entries_skipped, Some(2));
+        assert!(
+            result.bytes_scanned < 64 * 1024,
+            "binary must charge only bytes read, got {}",
+            result.bytes_scanned
+        );
+        assert!(!result.truncated);
+
+        handle.shutdown().await;
+        cleanup(&data);
+    });
+}
